@@ -1,0 +1,23 @@
+{
+  "appId": "id.bukukas.app",
+  "appName": "Buku Kas",
+  "webDir": "www",
+  "server": {
+    "url": "https://tepangbkj-droid.github.io/CatatanPribadi/",
+    "cleartext": false,
+    "allowNavigation": [
+      "tepangbkj-droid.github.io"
+    ]
+  },
+  "android": {
+    "useLegacyBridge": true
+  },
+  "plugins": {
+    "FirebaseAuthentication": {
+      "skipNativeAuth": true,
+      "providers": [
+        "google.com"
+      ]
+    }
+  }
+}

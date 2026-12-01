@@ -1,0 +1,169 @@
+# Worker GPS (CantrackPortal) untuk Buku Kas + Pelacak Motor: posisi, riwayat rute, perintah (Google OAuth),
+# push SOS (Web Push + FCM ke APK), rekaman suara, dan pemantau cron tiap menit.
+# Dideploy otomatis oleh .github/workflows/deploy-gps-worker.yml (lihat PANDUAN-GPS.md).
+name = "gps-worker"
+main = "entry.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# Cron: server memeriksa alarm/SOS tiap menit walau HP & aplikasi mati, sekaligus merekam posisi ke D1.
+[triggers]
+crons = ["* * * * *"]
+
+# D1: sesi portal, langganan push, alarm yang sudah dikirim, posisi (riwayat), log perintah, metadata audio.
+# database_id DIISI OTOMATIS oleh workflow dari secret GitHub GPS_D1_ID (jangan diubah manual di sini).
+[[d1_databases]]
+binding = "DB"
+database_name = "gps-db"
+database_id = "GANTI_DENGAN_DATABASE_ID"
+migrations_dir = "migrations"          # npx wrangler d1 migrations apply gps-db --remote
+
+# R2: file rekaman suara (dibuat otomatis oleh workflow bila belum ada).
+[[r2_buckets]]
+binding = "AUDIO"
+bucket_name = "gps-audio"
+
+[vars]
+# Asal (origin) yang boleh memanggil Worker. Harus persis origin GitHub Pages (tanpa path, tanpa garis miring akhir).
+ALLOW_ORIGIN = "https://tepangbkj-droid.github.io"
+TIMEZONE = "7"
+# ---- Upgrade pelacakan keluarga + keamanan ----
+# ID proyek Firebase: dipakai memverifikasi Firebase ID Token (iss/aud) & membaca keanggotaan keluarga. WAJIB diisi.
+FIREBASE_PROJECT_ID = "catatanpribadi-e0aca"
+# Nama unit GPS tracker di teks notifikasi geofence ("Motor ... KELUAR dari area ...").
+TRACKER_NAME = "Motor"
+# ---- GS10G (portal IOPGPS) ----
+IOPGPS_BASE_URL = "https://www.iopgps.com"
+# IOPGPS_IMEI adalah SECRET (GitHub: GPS_IOPGPS_IMEI) - jangan ditulis di sini, repo ini terlihat publik.
+IOPGPS_NAME = "Motor GS10G"
+# IOPGPS_PRIMARY = "0"          # isi "0" bila tracker lama (CantrackPortal) masih dipakai sebagai sumber utama
+# IOPGPS_TS_UNIT = "s"          # isi "s" bila portal menerima startTime/endTime statistik dalam detik (bukan ms)
+# IMEI = SECRET: dibaca dari IOPGPS_IMEI, lalu GPS_IOPGPS_IMEI, lalu GPS_IMEI - jangan taruh di sini. Sandi perintah: IOPGPS_PASSWORD_MD5 (secret).
+# instructionId resmi: 15 = Matikan Mesin (Cut-Off), 16 = Nyalakan Mesin (Restore), 1015 = Reboot (ditetapkan di iopgps.js).
+# ---- Proxy CCTV (/api/proxy-cctv, lihat entry.js) ----
+# Daftar host yang BOLEH diproxy: akhiran domain (subdomain & CDN-nya ikut), IP ditulis persis. Kosong = proxy menolak semua.
+# Disusun dari 151 domain stream di data CCTV (jasamarga.com, atcsindonesia.com, balitower.co.id, *.go.id, dst).
+# Termasuk pelindung.bandung.go.id (Bandung, port 3443), transcode.baliprov.go.id (Bali), cctv.asahankab.go.id (Asahan).
+# Segmen/CDN di host lain akan ditolak dengan pesan "host tidak ada di daftar CCTV_PROXY_HOSTS: <host>" -> tambahkan host itu di sini.
+# Entri berawalan "*." (wildcard subdomain) setara dengan domainnya; entry.js juga selalu menyertakan lima wildcard di baris pertama.
+# Proxy juga hanya melayani permintaan yang Origin/Referer-nya sama dengan ALLOW_ORIGIN (di atas), ditambah otomatis origin
+# APK/WebView Capacitor (https://localhost, http://localhost, capacitor://localhost, ionic://localhost) yang ditulis di entry.js.
+CCTV_PROXY_HOSTS = """\
+  *.atcsindonesia.com,*.binamarga.pu.go.id,*.jasamarga.com,*.balitower.co.id,*.jakarta.go.id,\
+  atcsindonesia.com,atcsindonesia.info,pelindung.bandung.go.id,transcode.baliprov.go.id,cctv.asahankab.go.id,balitower.co.id,jasamarga.com,acehtengahkab.go.id,app-intracs.co.id,\
+  badilag.net,balangankab.go.id,bandaacehkota.info,bandung.go.id,bandungkab.go.id,\
+  banggaikab.go.id,bangkalankab.go.id,banjarbarukota.go.id,banjarkota.go.id,\
+  banjarmasinkota.go.id,bantenprov.go.id,bantulkab.go.id,banyuasinkab.go.id,banyumaskab.go.id,\
+  baritoutarakab.go.id,batam.go.id,batukota.go.id,bekasikota.go.id,belitung.go.id,\
+  bimakota.go.id,bogorkab.go.id,bondowosokab.go.id,boyolali.go.id,bsdtol.com,\
+  bukittinggikota.go.id,cast-tv.com,cctvbadilag.my.id,cctvbadilag2.my.id,cctvbadilag3.my.id,\
+  cctvbakter.my.id,cctvdesari.online,cctvjorrw1.com,ciamiskab.go.id,cianjurkab.go.id,\
+  cilacapkab.go.id,cimahikota.go.id,cirebonkota.go.id,citramarga.com,cms.co.id,cradnu.com,\
+  cruiser.my.id,ctptollways.com,data.gov.sg,denpasarkota.go.id,dishubkotabaru.id,\
+  grobogan.go.id,gunungkidulkab.go.id,hk-opt.com,hk-opt2.com,hmwtoll.com,\
+  hulusungaiselatankab.go.id,iconpln.co.id,indramayukab.go.id,inti.net.id,ithka.my.id,\
+  jambikota.go.id,jaring.host,jembranakab.go.id,jepara.go.id,jogjakota.go.id,jogjaprov.go.id,\
+  jombangkab.go.id,jtd.co.id,karokab.go.id,katingankab.go.id,kebumenkab.go.id,kedirikota.go.id,\
+  kemenhub.go.id,kendalkab.go.id,kkdm.co.id,kotabogor.go.id,kuduskab.go.id,kuningankab.go.id,\
+  kutaitimurkab.go.id,langkatkab.go.id,lifemedia.id,lintasmarga.com,livecctv.id,\
+  magelangkota.go.id,margaharjaya.co.id,mataramkota.go.id,medan.go.id,mms-corp.id,\
+  mojokertokab.go.id,nusantarainfrastructure.com,padang.go.id,padangpanjang.go.id,\
+  palembang.go.id,paserkab.go.id,paspro-streaming.co.id,pasuruankota.go.id,payakumbuhkota.go.id,\
+  pbtr.co.id,pekalongankab.go.id,pekalongankota.go.id,pekanbaru.go.id,pemalangkab.go.id,\
+  perhubunganjateng.online,pesisirselatankab.go.id,pptrlive.co.id,pringsewukab.go.id,\
+  priokport.co.id,ptbtu.com,pu.go.id,purwakartakab.go.id,purworejokab.go.id,rekasadigital.id,\
+  salatiga.go.id,sampangkab.go.id,saranganvision.my.id,serangkab.go.id,serangkota.go.id,\
+  serbaraja-tollroad.co.id,sibolgakota.go.id,sidoarjokab.go.id,sigikab.go.id,sintang.go.id,\
+  situbondokab.go.id,smr.web.id,solokkota.go.id,streaming-cct.co.id,sukabumikab.go.id,\
+  sukoharjokab.go.id,sumedangkab.go.id,tabalongkab.go.id,tanahbumbukab.go.id,tapinkab.go.id,\
+  tasikmalayakab.go.id,tasikmalayakota.go.id,tjt-info.co.id,trenggalekkab.go.id,tubankab.go.id,\
+  tulungagung.go.id,ub.ac.id,unnes.ac.id,unpak.ac.id,urbanaccess.net,villabs.id,\
+  waskitabumiwira.com,wikaserangpanimbang.com,wiraraja.ac.id,wonogirikab.go.id,103.161.206.164,\
+  103.87.16.55,103.87.19.7"""
+# Upstream cadangan untuk alamat relatif /api/proxy/cctv/<prefix>/... (urut dicoba).
+CCTV_DEFAULT_UPSTREAMS = "https://atcsindonesia.com,https://atcsindonesia.info"
+# Alarm pemicu notifikasi: SOS_TYPE_IDS = SOS prioritas tertinggi; ALERT_TYPE_IDS = peringatan biasa
+# (5 listrik terputus, 23 diderek, 38 perangkat dilepas, 48 cabut-colok). Kosongkan ALERT_TYPE_IDS untuk mematikan.
+SOS_TYPE_IDS = "99"
+ALERT_TYPE_IDS = "2,16,17,44,45,141,142"
+ALERT_MAX_AGE_MIN = "15"
+# Riwayat: jeda > HISTORY_GAP_SEC antar titik = blind spot; titik diunggah > HISTORY_LATE_SEC setelah waktu GPS = dikirim terlambat.
+HISTORY_GAP_SEC = "300"
+HISTORY_LATE_SEC = "120"
+# Rentang panjang dipecah per jendela ini (jam) saat memanggil portal.
+HISTORY_CHUNK_HOURS = "6"
+# Putus BBM boleh dikirim anggota keluarga? ("0" = hanya pemilik)
+FAMILY_CAN_COMMAND = "1"
+# ---- v3 ----
+# Alarm GS10G: 1 = DARURAT SOS, 11 = DARURAT AKI DICABUT, 45 = getaran (CATATAN: di portal akun Anda 45 tercatat sebagai ACC OFF; jangan dijadikan darurat sebelum dikonfirmasi) -> PERINGATAN ANTI-MALING (hanya saat Mode Parkir aktif).
+# alarmTypeId resmi (network capture IOPGPS):
+#   99 = SOS tombol fisik GS10G | 11 = kegagalan daya (aki dicabut) | 131 = pengapian tanpa izin  -> DARURAT PENUH (layar merah + sirine + Telegram + Push + FCM)
+#   3 = getaran | 4 = perpindahan -> DARURAT hanya saat Mode Parkir Virtual aktif (di luar itu hanya dicatat)
+#   2 baterai lemah, 16/17 keluar/masuk geofence, 44/45 mesin start/mati, 141 Cut-Off berhasil, 142 Restore berhasil -> Telegram + riwayat, TANPA sirine
+IOPGPS_SOS_TYPES = "99"
+IOPGPS_EMERGENCY_TYPES = "11,131"
+IOPGPS_THEFT_TYPES = "3,4"
+IOPGPS_SILENT_TYPES = ""         # tipe yang hanya dicatat tanpa Telegram (kosong = semua info dikirim ke Telegram)
+IOPGPS_ALERT_TYPES = "2,16,17,44,45,141,142"
+# Peringatan tegangan aki ("49"): di bawah nilai ini saat mesin mati => Telegram + Push (maks 1x / 6 jam). 0 V mendadak = kabel dicabut.
+BATTERY_LOW_V = "11.8"
+# Data status GS10G lebih tua dari ini (detik) = offline/mati.
+IOPGPS_STATUS_MAX_AGE_SEC = "180"
+# Anggota keluarga tanpa heartbeat > ini (detik) tampil "Terakhir terlihat"; server membangunkannya lewat FCM (FAMILY_AUTO_WAKE = "0" untuk mematikan).
+FAMILY_STALE_SEC = "360"
+FAMILY_AUTO_WAKE = "1"
+# ---- SOS terpadu (HP keluarga + GS10G) ----
+# Telegram membaca TELEGRAM_BOT_TOKEN || BOT_TOKEN dan TELEGRAM_CHAT_ID || CHAT_ID (banyak id dipisah koma). ALLOW_ORIGIN pertama dipakai untuk tombol "Konfirmasi Aman".
+# Telegram 2 arah: webhook POST /api/telegram/webhook. TELEGRAM_WEBHOOK_SECRET = SECRET (A-Z a-z 0-9 _ -, 16-64 karakter), dikirim workflow ke Cloudflare
+# dan dipakai juga saat setWebhook. Bot membalas /posisi /aki /cctv /status dan tombol "Konfirmasi Aman".
+# ---- v3.5: perintah online tambahan (OPSIONAL) ----
+# instructionId perintah di portal IOPGPS (tidak ditebak di kode). Tanpa id: Reboot & Alarm Getar otomatis dialihkan ke Shortcut SMS (RESET# / SENALM,...#);
+# Alarm Gerakan (MOVING) tidak punya padanan SMS, jadi membutuhkan id. Tangkap id-nya dari tab Network portal saat menekan perintah itu di portal.
+# Tanpa id di bawah, perintah TIDAK gagal: Worker memakai IOPGPS_INSTR_CUSTOM (perintah kustom portal, membawa teks MOVING,ON# / SENALM,ON,2# / RESET#)
+# bila diisi, kalau tidak aplikasi otomatis membuka Shortcut SMS dengan teks yang sama. Id TIDAK ditebak di kode: ambil dari tab Network portal.
+# IOPGPS_INSTR_CUSTOM = ""
+# IOPGPS_INSTR_REBOOT = ""        # bawaan kode: 1015 (instructionId resmi Reboot, hasil capture). Isi hanya bila ingin menimpa.
+# IOPGPS_INSTR_SENALM_ON = ""
+# IOPGPS_INSTR_SENALM_OFF = ""
+# IOPGPS_INSTR_MOVING_ON = ""
+# IOPGPS_INSTR_MOVING_OFF = ""
+# Endpoint riwayat track portal (bawaan di bawah); ubah bila portal memakai path lain. Hanya dipakai untuk rentang <= 24 jam.
+# IOPGPS_TRACK_PATH = "/rest/loadage/device/track/history"
+# Tipe rekaman yang diterima (maks 15 MB).
+AUDIO_ALLOWED_TYPES = "audio/webm,audio/mp4,audio/ogg"
+VAPID_SUBJECT = "mailto:GANTI@email.kamu"
+# Aplikasi Buku Kas lama membaca posisi memakai kunci x-api-key (hanya /pos /alarms /info, TIDAK untuk perintah).
+# Setelah Anda masuk Google di halaman Pelacak Motor (sesi tersimpan), ubah ke "0" lalu deploy ulang. Lihat PANDUAN-GPS.md.
+LEGACY_READ = "0"
+# ---- v4 (Buku Kas upgrade) ----
+# REQUIRE_FIREBASE = "report" -> UJI: hanya dicatat di log (wrangler tail), tidak ada yang ditolak. Setelah bersih ganti ke "1".
+# REQUIRE_FIREBASE = "1"  -> tolak Session/Google token lama; semua endpoint sensitif wajib Firebase ID Token + header X-Family. Nyalakan setelah APK/web v4.0.0 terpasang di semua HP.
+# STRICT_WEBAUTHN  = "report" -> UJI (dicatat saja). Cek status di GET /api/health -> flags.
+# STRICT_WEBAUTHN  = "1"  -> perintah mesin WAJIB X-WebAuthn-Assertion (TOTP tidak diterima lagi). Nyalakan setelah semua pemilik mendaftarkan sidik jari.
+API_RATE_PER_MIN = "30"     # maks request API / menit / akun (429); perintah mesin: 5 / 5 menit (tetap di replay.js)
+RECEIPT_MODEL = "claude-sonnet-4-6"
+# Templat perintah suara (sintaks beda antar firmware; cek buku manual CY06/GT06):
+# CMD_RECORD_TEMPLATE  = "RECORD,{pw},{sec}#"
+# CMD_MONITOR_TEMPLATE = "MONITOR,{pw}#"
+# Bila endpoint portal berubah: CMD_CANDIDATES / HISTORY_CANDIDATES (JSON) menggantikan daftar bawaan.
+
+# ---- SECRETS (jangan ditulis di sini; diisi dari GitHub Secrets oleh workflow) ----
+#   ACCOUNT, PASSWORD, USER_ID                akun & objectid perangkat di CantrackPortal (PASSWORD juga dipakai membuktikan pemilik saat membuat kunci Authenticator)
+#   GOOGLE_CLIENT_ID                          Client ID OAuth Web (xxxx.apps.googleusercontent.com); boleh beberapa, pisah koma
+#   OWNER_EMAILS (atau OWNER_EMAIL) / FAMILY_EMAILS (atau ALLOWED_EMAILS)   email Google pemilik / keluarga, pisah koma (spasi/; juga boleh), huruf besar-kecil bebas.
+#       Anggota keluarga yang sah di Firestore bukukas_shared/{fid}/members/{uid} tetap diizinkan walau secret ini kosong (admin = owner).
+#       Contoh:  echo "me@gmail.com,istri@gmail.com" | npx wrangler secret put ALLOWED_EMAILS
+#                echo "me@gmail.com" | npx wrangler secret put OWNER_EMAILS
+#   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY       pasangan kunci Web Push (cara membuat: PANDUAN-GPS.md)
+#   SIGNING_SECRET                            (opsional) string acak panjang; bila kosong dibuat otomatis & disimpan di D1
+#   SIM_NUMBER                                nomor SIM di tracker (tombol telepon)
+#   TOTP_SECRET                               (opsional) kunci Authenticator manual. Bila kosong, kunci dibuat dari aplikasi (tab Kendaraan) dan disimpan di D1
+#   CMD_PASSWORD                              (opsional) sandi perintah tracker; bawaan 123456. GANTI di tracker lalu isi di sini
+#   APP_KEY                                   hanya untuk LEGACY_READ = "0"
+#   WINDY_API_KEY                             (opsional) kunci Windy Webcams API v3 untuk GET /api/cctv (https://api.windy.com/keys). Tanpa ini hanya titik statis yang tampil
+#   CCTV_EXTRA                                (opsional) JSON array titik CCTV tambahan (hls/portal), tanpa ubah kode
+#   SOS_PUSH_URL, SOS_PUSH_KEY                (opsional) layanan FCM yang sudah ada (sos-push-gas.gs / sos-push-worker.js) agar SOS juga masuk ke APK
+#   FIREBASE_PROJECT_ID (var di atas), SA_CLIENT_EMAIL, SA_PRIVATE_KEY   service account Firebase: kirim FCM (ping/geofence/low-battery/SOS layar penuh) + baca token perangkat
+#   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID                                  (opsional) Telegram untuk notifikasi geofence tracker, low-battery, SOS dari server
+#   TOMTOM_API_KEY                                                        (opsional) cadangan Snap to Roads bila OSRM gagal
+#   IOPGPS_IMEI, IOPGPS_LOGIN_HASH, IOPGPS_PASSWORD_MD5, IOPGPS_USER_TOKEN, GPS_SIM_NUMBER   GS10G: IMEI, hash login (SHA-256), MD5 sandi (relay), token awal, nomor SIM tracker

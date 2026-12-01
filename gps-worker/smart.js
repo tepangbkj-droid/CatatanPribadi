@@ -1,0 +1,186 @@
+// =====================================================================================
+// smart.js — Bagian C: Modul 1 (servis & BBM Yamaha Gear 125), Modul 2 (anti-maling / towing / aki),
+// Modul 3 (briefing pagi 06:30 WIB + Smart Watchdog). Dipanggil dari entry.js scheduled() (tiap menit), TANPA mengubah iopTick.
+// Semua alert: FCM ke seluruh keluarga + Telegram. IMEI/SIM tidak pernah muncul di sini.
+// =====================================================================================
+import { validLat, validLng, haversineM, cleanText } from "./security.js";
+import { fcmReady, broadcast } from "./fcm.js";
+import { telegram, telegramConfig } from "./geo.js";
+import { kvGet, kvSet } from "./index.js";
+import { familyFids } from "./iopgps.js";
+import { handleBmkg } from "./bmkg.js";
+import { parkingLockTick } from "./parkinglock.js";
+
+const VEH = "vehicle_primary";
+const KM_PER_L = 47, FUEL_ALERT_KM = 180, SERVICE_ALERT_KM = 100;
+const NIGHT_FROM = 22, NIGHT_TO = 5;                   // jam WIB: auto-arming Mode Parkir
+const PARK_AFTER_MS = 3 * 60000, GUARD_RADIUS_M = 50, TOW_M = 50;
+const wibHour = (ms) => new Date(ms + 7 * 3600000).getUTCHours();
+const wibMinute = (ms) => new Date(ms + 7 * 3600000).getUTCMinutes();
+const wibDate = (ms) => new Date(ms + 7 * 3600000).toISOString().slice(0, 10);
+const fmt1 = (n) => (Math.round(n * 10) / 10).toLocaleString("id-ID");
+
+// ---------- pengirim alert bersama ----------
+export async function alertAll(env, a) {
+  const out = { fcm: 0, tg: false };
+  if (fcmReady(env) && env.DB) {
+    const fids = await familyFids(env).catch(() => []);
+    const data = { type: a.sos ? "SOS_EMERGENCY" : a.type || "alert", category: a.category || (a.sos ? "SOS_SIREN" : "INFO"), source: "GPS_GS10G", title: a.title, body: a.body,
+      lat: a.lat ?? "", lng: a.lng ?? "", at: Date.now(), tag: a.tag || a.type || "alert", alarmId: a.alarmId || (a.tag || "alert") + "-" + Date.now() };
+    for (const fid of fids) {
+      const r = await broadcast(env, fid, data, a.sos ? { ttl: 300 } : { ttl: 1800, notification: { title: a.title, body: a.body }, channel: "family_alerts", tag: a.tag || a.type }).catch(() => null);
+      if (r) out.fcm += r.sent || 0;
+    }
+  }
+  out.tg = await telegram(env, a.title + "\n" + a.body + (a.lat != null && validLat(+a.lat) ? `\nhttps://maps.google.com/?q=${(+a.lat).toFixed(6)},${(+a.lng).toFixed(6)}` : "")).catch(() => false);
+  return out;
+}
+// Telegram Live Location (1 jam) untuk kasus towing.
+export async function telegramLive(env, lat, lng) {
+  const c = telegramConfig(env); if (c.missing.length || !validLat(lat) || !validLng(lng)) return false;
+  await Promise.all(c.ids.map((id) => fetch(`https://api.telegram.org/bot${c.token}/sendLocation`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: id, latitude: lat, longitude: lng, live_period: 3600 }) }).catch(() => null)));
+  return true;
+}
+
+// =====================================================================================
+// MODUL 1 — jarak tempuh Haversine saat ACC ON, BBM (47 km/L), servis berkala
+// =====================================================================================
+export async function getMaintenance(env) {
+  let row = await env.DB.prepare("SELECT * FROM vehicle_maintenance WHERE id=?").bind(VEH).first();
+  if (!row) { await env.DB.prepare("INSERT OR IGNORE INTO vehicle_maintenance(id,last_odometer_km,updated_at) VALUES(?,0,?)").bind(VEH, Date.now()).run(); row = await env.DB.prepare("SELECT * FROM vehicle_maintenance WHERE id=?").bind(VEH).first(); }
+  return row;
+}
+export async function maintenanceTick(env, st) {
+  if (!env.DB || !st || !st.online || !validLat(st.lat) || !validLng(st.lng)) return;
+  const row = await getMaintenance(env), now = Date.now();
+  if (st.acc !== true) { if (row.last_lat != null) await env.DB.prepare("UPDATE vehicle_maintenance SET last_lat=NULL,last_lng=NULL WHERE id=?").bind(VEH).run(); return; }   // ACC OFF: putus rantai, derek tidak dihitung
+  if (row.last_lat == null) { await env.DB.prepare("UPDATE vehicle_maintenance SET last_lat=?,last_lng=?,updated_at=? WHERE id=?").bind(st.lat, st.lng, now, VEH).run(); return; }
+  const dKm = haversineM({ lat: row.last_lat, lng: row.last_lng }, { lat: st.lat, lng: st.lng }) / 1000;
+  if (dKm > 5) { await env.DB.prepare("UPDATE vehicle_maintenance SET last_lat=?,last_lng=? WHERE id=?").bind(st.lat, st.lng, VEH).run(); return; }   // lompatan GPS / celah data: jangan dihitung
+  if (dKm < 0.03) return;                                                                                                              // < 30 m = drift; titik acuan tidak digeser supaya gerak pelan tetap terakumulasi
+  const left = (v) => Math.max(0, (Number(v) || 0) - dKm);
+  const n = { odo: (Number(row.last_odometer_km) || 0) + dKm, fuel: (Number(row.fuel_trip_km) || 0) + dKm, oe: left(row.oil_engine_rem_km), og: left(row.oil_gear_rem_km), cb: left(row.cvt_brake_rem_km) };
+  await env.DB.prepare("UPDATE vehicle_maintenance SET last_odometer_km=?,fuel_trip_km=?,oil_engine_rem_km=?,oil_gear_rem_km=?,cvt_brake_rem_km=?,last_lat=?,last_lng=?,updated_at=? WHERE id=?")
+    .bind(n.odo, n.fuel, n.oe, n.og, n.cb, st.lat, st.lng, now, VEH).run();
+  if (n.fuel >= FUEL_ALERT_KM && now - (row.fuel_alert_at || 0) > 3600000) {
+    await env.DB.prepare("UPDATE vehicle_maintenance SET fuel_alert_at=? WHERE id=?").bind(now, VEH).run();
+    await alertAll(env, { type: "fuel", tag: "fuel-low", title: "⛽ Waktunya isi bensin", body: `Sudah ${fmt1(n.fuel)} km sejak isi terakhir (~${fmt1(n.fuel / KM_PER_L)} L terpakai, estimasi ${KM_PER_L} km/L).` });
+  }
+  const items = [["Oli mesin", n.oe], ["Oli gearbox", n.og], ["CVT / kampas rem", n.cb]].filter((x) => x[1] < SERVICE_ALERT_KM).sort((a, b) => a[1] - b[1]);
+  if (items.length && now - (row.service_alert_at || 0) > 12 * 3600000) {
+    await env.DB.prepare("UPDATE vehicle_maintenance SET service_alert_at=? WHERE id=?").bind(now, VEH).run();
+    await alertAll(env, { type: "service", tag: "service-due", title: "🔧 Servis Gear 125 segera", body: items.map((x) => `${x[0]}: sisa ${Math.round(x[1])} km`).join(" • ") });
+  }
+}
+// Aksi pengguna: isi bensin / selesai servis / kalibrasi odometer (dipanggil POST /api/vehicle/maintenance).
+export async function maintenanceAction(env, action, value) {
+  await getMaintenance(env);
+  const map = { refuel: ["fuel_trip_km=0,fuel_alert_at=0"], oil_engine: ["oil_engine_rem_km=2000,service_alert_at=0"], oil_gear: ["oil_gear_rem_km=4000,service_alert_at=0"], cvt_brake: ["cvt_brake_rem_km=8000,service_alert_at=0"] };
+  if (action === "set_odometer") { const v = Number(value); if (!Number.isFinite(v) || v < 0 || v > 999999) return false; await env.DB.prepare("UPDATE vehicle_maintenance SET last_odometer_km=?,updated_at=? WHERE id=?").bind(v, Date.now(), VEH).run(); return true; }
+  if (!map[action]) return false;
+  await env.DB.prepare(`UPDATE vehicle_maintenance SET ${map[action][0]},updated_at=? WHERE id=?`).bind(Date.now(), VEH).run(); return true;
+}
+
+// =====================================================================================
+// MODUL 2 — Smart Guard: auto-arming, towing, aki lemah (+ hemat polling)
+// =====================================================================================
+export async function guardTick(env, st) {
+  if (!env.DB || !st || !st.online || !validLat(st.lat) || !validLng(st.lng)) return;
+  const now = Date.now(), g = (await kvGet(env, "smart_guard").catch(() => null)) || {};
+  if (st.acc === true) { if (g.offSince || g.armed || g.anchor) await kvSet(env, "smart_guard", { offSince: 0, armed: false, anchor: null, towAt: g.towAt || 0, lowAt: g.lowAt || 0 }); return; }
+  const n = { ...g }; if (!n.offSince) n.offSince = now;
+  const night = wibHour(now) >= NIGHT_FROM || wibHour(now) < NIGHT_TO;
+  // 1) auto-arming: malam 22:00-05:00 WIB, atau 3 menit setelah ACC OFF; titik parkir = anchor, geofence 50 m
+  if (!n.armed && (night || now - n.offSince >= PARK_AFTER_MS)) {
+    n.armed = true; n.anchor = { lat: st.lat, lng: st.lng, at: now };
+    await kvSet(env, "iop_parking", { on: true, auto: true, at: now, by: "smart_guard", lat: st.lat, lng: st.lng });                       // sinkron dengan Mode Parkir yang sudah ada
+    await telegram(env, `🛡️ Smart Guard aktif (${night ? "mode malam" : "3 menit setelah mesin mati"}) • geofence ${GUARD_RADIUS_M} m`);
+  }
+  // 2) towing / angkut paksa: ACC OFF tapi bergeser > 50 m dari anchor
+  if (n.armed && n.anchor && haversineM(n.anchor, st) > TOW_M && now - (n.towAt || 0) > 10 * 60000) {
+    n.towAt = now;
+    const d = Math.round(haversineM(n.anchor, st));
+    await alertAll(env, { sos: true, category: "SOS_SIREN", tag: "towing", alarmId: "TOW-" + now, title: "🚨 MOTOR DIANGKUT PAKSA?", body: `Mesin mati tetapi motor bergeser ±${d} m dari titik parkir. Segera cek!`, lat: st.lat, lng: st.lng });
+    await telegramLive(env, st.lat, st.lng);
+  }
+  // 3) aki eksternal lemah saat mesin mati: peringatan + hemat polling (iopTick membaca kv smart_polling)
+  const v = st.voltageV, low = Number(env.BATTERY_LOW_V) || 11.8;
+  if (v !== null && v !== undefined && v > 0 && v < low) {
+    n.powerSave = true;
+    if (now - (n.lowAt || 0) > 6 * 3600000) { n.lowAt = now; await telegram(env, `🪫 Aki motor lemah ${v.toFixed(1)} V (< ${low} V) saat mesin mati. Frekuensi polling GPS dikurangi untuk menghemat aki.`); }
+  } else if (v !== null && v !== undefined && v >= low + 0.4) n.powerSave = false;
+  await kvSet(env, "smart_guard", n);
+}
+/** true = lewati tick ini (hemat aki): saat powerSave hanya jalan tiap 5 menit. Dipakai entry.js. */
+export async function pollingThrottled(env) {
+  const g = await kvGet(env, "smart_guard").catch(() => null);
+  return !!(g && g.powerSave && new Date().getUTCMinutes() % 5 !== 0);
+}
+
+// =====================================================================================
+// MODUL 3 — briefing pagi 06:30 WIB + Smart Watchdog (HP bergerak > 35 km/jam, motor ACC OFF)
+// =====================================================================================
+const SPOTS = [
+  { key: "depok", name: "Depok/Beji", lat: -6.3730, lng: 106.8240 },
+  { key: "cawang", name: "Stasiun LRT Cawang", lat: -6.2458, lng: 106.8712 },
+  { key: "pramuka", name: "Green Pramuka Square", lat: -6.1912, lng: 106.8705 },
+];
+// Koridor transit Smart Watchdog (bounding box lat/lon). HP anggota di dalam koridor + > 35 km/jam + motor ACC OFF => mode watchdog.
+const TRANSIT_CORRIDORS = [
+  { key: "krl", name: "KRL Bogor–Jakarta Kota (Depok Baru–Cawang)", latMin: -6.3950, latMax: -6.2420, lngMin: 106.8150, lngMax: 106.8650 },
+  { key: "lrt", name: "LRT Jabodebek (Cawang–Dukuh Atas–Setiabudi)", latMin: -6.2465, latMax: -6.2000, lngMin: 106.8210, lngMax: 106.8720 },
+];
+const WATCHDOG_KMH = 35;
+export const corridorOf = (lat, lng) => TRANSIT_CORRIDORS.find((c) => lat >= c.latMin && lat <= c.latMax && lng >= c.lngMin && lng <= c.lngMax) || null;
+async function weatherFor(env, s) {
+  try {
+    const r = await handleBmkg(new Request(`https://x.invalid/api/bmkg?type=weather&lat=${s.lat}&lon=${s.lng}`), env, null, {});
+    const j = await r.json(); if (!j || j.ok === false || !j.current) return null;
+    return { desc: cleanText(j.current.desc, 40), temp: j.current.temp, rainMm: j.current.rainMm, next: (j.next || []).slice(0, 4).map((x) => x.rainMm || 0) };
+  } catch (e) { return null; }
+}
+async function trafficFor(env, s) {
+  if (!env.TOMTOM_API_KEY) return null;
+  try {
+    const r = await fetch(`https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/10/json?key=${encodeURIComponent(env.TOMTOM_API_KEY)}&point=${s.lat.toFixed(4)},${s.lng.toFixed(4)}&unit=KMPH`, { headers: { accept: "application/json" } });
+    if (!r.ok) return null; const f = (await r.json()).flowSegmentData; if (!f) return null;
+    const ratio = Number(f.currentSpeed) / Math.max(1, Number(f.freeFlowSpeed));
+    return { level: ratio >= 0.8 ? "lancar" : ratio >= 0.5 ? "padat" : "macet", speed: Math.round(Number(f.currentSpeed)) };
+  } catch (e) { return null; }
+}
+export async function buildBriefing(env) {
+  const rows = await Promise.all(SPOTS.map(async (s) => ({ s, w: await weatherFor(env, s), t: await trafficFor(env, s) })));
+  const lines = rows.map(({ s, w, t }) => `${s.name}: ${w ? `${w.desc}, ${w.temp ?? "?"}°C${w.next.some((x) => x > 0.5) ? " (hujan 4 jam ke depan)" : ""}` : "cuaca n/a"} • lalu lintas ${t ? `${t.level} (${t.speed} km/jam)` : "n/a"}`);
+  const rain = rows.some((r) => r.w && (r.w.rainMm > 0.5 || r.w.next.some((x) => x > 0.5))), jam = rows.some((r) => r.t && r.t.level === "macet");
+  const tip = rain && jam ? "Bawa jas hujan, berangkat lebih awal." : rain ? "Bawa jas hujan." : jam ? "Jalur padat, pertimbangkan KRL/LRT." : "Kondisi aman untuk berangkat.";
+  return { at: Date.now(), date: wibDate(Date.now()), lines, tip, spots: rows.map(({ s, w, t }) => ({ key: s.key, name: s.name, weather: w, traffic: t })) };
+}
+export async function briefingTick(env) {
+  if (!env.DB) return;
+  const now = Date.now();
+  if (wibHour(now) !== 6 || wibMinute(now) < 30 || wibMinute(now) > 34) return;                 // jendela 06:30-06:34 WIB (cron tiap menit)
+  const last = await kvGet(env, "briefing_pagi").catch(() => null);
+  if (last && last.date === wibDate(now)) return;                                                // sekali per hari
+  const b = await buildBriefing(env); await kvSet(env, "briefing_pagi", b);
+  await telegram(env, `☀️ Briefing pagi ${b.date}\n${b.lines.join("\n")}\n${b.tip}`);
+}
+// Smart Watchdog: HP anggota > 35 km/jam, motor ACC OFF & parkir => kemungkinan HP di KRL/LRT, motor ditinggal; sensitivitas dinaikkan + ingatkan.
+export async function watchdogTick(env, st) {
+  if (!env.DB || !st || st.acc === true) return;
+  const rows = ((await env.DB.prepare("SELECT fid,uid,name,lat,lng,speed_kmh FROM family_locations WHERE speed_kmh > 35 AND last_seen_at > ?").bind(Date.now() - 120000).all().catch(() => ({ results: [] }))).results) || [];
+  const far = rows.find((r) => validLat(r.lat) && validLat(st.lat) && Number(r.speed_kmh) > WATCHDOG_KMH && corridorOf(Number(r.lat), Number(r.lng)) && haversineM({ lat: r.lat, lng: r.lng }, st) > 500);
+  const cor = far ? corridorOf(Number(far.lat), Number(far.lng)) : null;
+  const g = (await kvGet(env, "smart_watch").catch(() => null)) || {}, now = Date.now();
+  if (!far) { if (g.on) await kvSet(env, "smart_watch", { on: false, at: now }); return; }
+  if (!g.on) { await kvSet(env, "smart_watch", { on: true, at: now }); await telegram(env, `👁️ Smart Watchdog aktif: ${cleanText(far.name, 20) || "HP"} bergerak ${Math.round(far.speed_kmh)} km/jam di koridor ${cor ? cor.name : "KRL/LRT"}, motor ACC OFF di parkiran. Geofence 50 m diawasi ketat.`); }
+  const guard = (await kvGet(env, "smart_guard").catch(() => null)) || {};
+  if (!guard.armed && validLat(st.lat)) await kvSet(env, "smart_guard", { ...guard, offSince: guard.offSince || now, armed: true, anchor: { lat: st.lat, lng: st.lng, at: now } });
+}
+
+/** Satu pintu untuk cron (entry.js). Semua dibungkus agar satu modul gagal tidak menjatuhkan yang lain. */
+export async function smartTick(env, st) {
+  const run = (n, p) => p.catch((e) => console.error("smart", n, e && e.message));
+  await Promise.all([run("maint", maintenanceTick(env, st)), run("guard", guardTick(env, st)), run("watch", watchdogTick(env, st)), run("brief", briefingTick(env)),
+    run("plock", familyFids(env).catch(() => []).then((fids) => parkingLockTick(env, st, fids)))]);
+}

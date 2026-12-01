@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "id.bukukas.app",
+    "sha256_cert_fingerprints": ["C2:47:03:32:1F:E1:D0:55:17:34:FC:6F:61:D4:4E:82:DD:18:65:1F:05:ED:28:72:78:83:EE:43:A1:6E:E5:12"]
+  }
+}]
