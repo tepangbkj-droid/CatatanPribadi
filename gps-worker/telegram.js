@@ -2,7 +2,9 @@
 // telegram.js — Bot Telegram 2 ARAH untuk motor GS10G + SOS keluarga.
 //   POST /api/telegram/webhook   (didaftarkan ke Telegram lewat setWebhook; lihat .github/workflows/deploy-gps-worker.yml)
 //
-// Perintah chat : /posisi  /aki  /cctv  /status  (/start, /help menampilkan daftar)
+// Perintah chat : /posisi  /aki  /cctv  /status  /geofence  (/start, /help menampilkan daftar)
+//   /geofence = lingkaran geofence aktif di D1 + status di dalam/di luar tiap anggota & motor. Notifikasi KELUAR/TIBA-nya sendiri dikirim
+//               otomatis oleh geo.js (evaluateGeofences) langsung dari Worker, bukan dari bot ini.
 // Tombol inline : "✅ Konfirmasi Aman" (callback_data "ack:<alarmId>") -> tutup alarm di D1 + matikan active_sos Firestore semua keluarga
 //                 sehingga sirine di seluruh HP keluarga berhenti serentak.
 //
@@ -18,7 +20,7 @@
 //   - GET /api/telegram/setup-webhook (Bearer/Session, pemilik): setWebhook otomatis (+secret_token), ?info=1 = getWebhookInfo.
 //   - Tidak ada IMEI / nomor SIM / token di balasan. Update yang sama (update_id) tidak diproses dua kali.
 // =====================================================================================
-import { telegramConfig } from "./geo.js";
+import { telegramConfig, ensureGeoSchema } from "./geo.js";
 import { refreshState, dismissEmergency, voltageLevel } from "./iopgps.js";
 import { authenticate } from "./index.js";
 import { rateLimitMem, HttpError, securityAudit, validLat, validLng, haversineM, corsFor, SEC_HEADERS } from "./security.js";
@@ -82,7 +84,7 @@ export async function nearestCctv(env, lat, lng, radiusM, limit) {
 }
 
 // ---------- perintah ----------
-const HELP = "🤖 <b>Bot Buku Kas — Motor GS10G</b>\n\n/posisi — lokasi motor terakhir\n/aki — tegangan aki motor\n/cctv — 2 CCTV ATCS terdekat (radius 1 km)\n/status — ringkasan lengkap motor\n\nTombol <b>✅ Konfirmasi Aman</b> pada pesan SOS mematikan alarm di semua HP keluarga.";
+const HELP = "🤖 <b>Bot Buku Kas — Motor GS10G</b>\n\n/posisi — lokasi motor terakhir\n/geofence — lingkaran geofence aktif dan posisi anggota/motor\n/aki — tegangan aki motor\n/cctv — 2 CCTV ATCS terdekat (radius 1 km)\n/status — ringkasan lengkap motor\n\nTombol <b>✅ Konfirmasi Aman</b> pada pesan SOS mematikan alarm di semua HP keluarga.";
 
 async function cmdStatus(env, chatId) {
   const st = await refreshState(env, false);
@@ -127,6 +129,18 @@ async function cmdCctv(env, chatId) {
   }
 }
 
+async function cmdGeofence(env, chatId) {
+  if (!env.DB) return send(env, chatId, "⚠️ D1 belum terpasang.");
+  await ensureGeoSchema(env);
+  const rows = ((await env.DB.prepare("SELECT p.id,p.name,p.radius,COALESCE(p.active,1) AS active,g.entity_name,g.entity_id,g.inside,g.last_change_at FROM places p LEFT JOIN geofence_state g ON g.fid=p.fid AND g.geofence_id=p.id ORDER BY p.fid,p.name,g.entity_name LIMIT 80").all()).results) || [];
+  if (!rows.length) return send(env, chatId, "📍 Belum ada lingkaran geofence di server. Tambahkan lewat tab Lokasi di aplikasi (otomatis tersinkron).");
+  const out = [], seen = new Set();
+  for (const r of rows) {
+    if (!seen.has(r.id)) { seen.add(r.id); out.push((r.active ? "🟢 " : "⚪ ") + "<b>" + esc(r.name) + "</b> — radius " + r.radius + " m" + (r.active ? "" : " (nonaktif)")); }
+    if (r.entity_id && r.active) out.push("   • " + esc(r.entity_name || r.entity_id) + ": " + (r.inside ? "di dalam" : "di luar") + (r.last_change_at ? " sejak " + wib(env, r.last_change_at).slice(11) : ""));
+  }
+  return send(env, chatId, "📍 <b>Geofence real-time</b>\n" + out.join("\n"));
+}
 async function onMessage(env, req, msg) {
   const chatId = String(msg.chat.id), raw = String(msg.text || "").trim();
   const m = raw.match(/^\/([a-z_]+)(?:@\w+)?(?:\s|$)/i);
@@ -138,6 +152,7 @@ async function onMessage(env, req, msg) {
     if (cmd === "posisi" || cmd === "lokasi") return await cmdPosisi(env, chatId);
     if (cmd === "aki" || cmd === "baterai") return await cmdAki(env, chatId);
     if (cmd === "cctv") return await cmdCctv(env, chatId);
+    if (cmd === "geofence" || cmd === "geo") return await cmdGeofence(env, chatId);
     return await send(env, chatId, "Perintah tidak dikenal.\n\n" + HELP);
   } catch (e) {
     console.error("telegram cmd", cmd, e && (e.error || e.message));

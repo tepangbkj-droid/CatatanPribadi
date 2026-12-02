@@ -7,7 +7,7 @@
 // Data transaksi tetap diambil langsung dari Firebase saat online.
 //
 // Setiap rilis: naikkan VERSION di sini DAN APP_VERSION di index.html.
-const VERSION = '4.2.4';
+const VERSION = '4.2.6';
 const CACHE_NAME = 'buku-kas-shell-' + VERSION;
 const APP_SHELL = ['./', './index.html', './bmkg-layers.js', './map-pro.js', './traffic-layer.js', './cctv-public.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
@@ -28,8 +28,28 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// v4.2.6: identitas pemilik HP (uid + deviceId + endpoint push) & memori "Konfirmasi Aman" disimpan di cache TERPISAH (tidak ikut terhapus saat versi shell naik).
+// Dipakai push handler: (1) SOS dari HP sendiri TIDAK PERNAH ditampilkan (zero self-notification), (2) push SOS terlambat untuk id yang sudah di-ack dibuang.
+const SOS_STATE_CACHE = 'bk-sos-state', SOS_IDENT_KEY = './__sos_ident', SOS_ACK_KEY = './__sos_ack';
+async function sosStateGet(key) { try { const c = await caches.open(SOS_STATE_CACHE), r = await c.match(key); return r ? await r.json() : null; } catch (e) { return null; } }
+async function sosStatePut(key, v) { try { const c = await caches.open(SOS_STATE_CACHE); await c.put(key, new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' } })); } catch (e) { /* abaikan */ } }
+async function sosRememberAck(id, at) {
+  const o = (await sosStateGet(SOS_ACK_KEY)) || {}, now = Date.now(); at = Number(at) || now;
+  if (id) o[String(id)] = at;
+  const hp = !id || !String(id).startsWith('HP-'); if (hp) o._last = Math.max(Number(o._last) || 0, at);
+  Object.keys(o).forEach((k) => { if (k !== '_last' && now - o[k] > 86400000) delete o[k]; });
+  await sosStatePut(SOS_ACK_KEY, o);
+}
+async function sosIsAcked(id, alarmMs) {
+  const o = (await sosStateGet(SOS_ACK_KEY)) || {};
+  if (id && o[String(id)] && Date.now() - o[String(id)] < 86400000) return true;
+  return !!(alarmMs && o._last && Number(alarmMs) <= o._last && !String(id || '').startsWith('HP-'));
+}
 self.addEventListener('message', (event) => {
   if (event.data === 'SKIP_WAITING' || event.data?.type === 'SKIP_WAITING') self.skipWaiting();
+  const m = event.data || {};
+  if (m.type === 'sos-identity') event.waitUntil(sosStatePut(SOS_IDENT_KEY, { uid: String(m.uid || ''), deviceId: String(m.deviceId || ''), endpoint: String(m.endpoint || '') }));
+  if (m.type === 'sos-ack-mark') event.waitUntil(sosRememberAck(m.id, m.at));
 });
 
 self.addEventListener('fetch', (event) => {
@@ -68,20 +88,32 @@ self.addEventListener('push', (event) => event.waitUntil((async () => {
   let d = {};
   try { d = event.data ? event.data.json() : {}; } catch (e) { d = { title: 'Pemberitahuan', body: event.data ? event.data.text() : '' }; }
   const sos = d.kind === 'sos';
+  if (sos && !d.test) {
+    // v4.2.6: buang push SOS milik pengirim sendiri (senderUid / senderDeviceId = identitas HP ini) atau id yang sudah di-ack. Chrome mewajibkan notifikasi tampil per push,
+    // jadi tampilkan notifikasi senyap lalu tutup seketika (tanpa bunyi, tanpa pesan ke halaman).
+    const me = (await sosStateGet(SOS_IDENT_KEY)) || {};
+    const own = (d.senderUid && me.uid && String(d.senderUid) === me.uid) || (d.sourceType === 'family_hp' && d.senderDeviceId && me.deviceId && String(d.senderDeviceId) === me.deviceId);
+    if (own || (await sosIsAcked(d.alarmId, d.ts))) {
+      try { await self.registration.showNotification('Buku Kas', { tag: 'sos-drop', silent: true, requireInteraction: false, data: { kind: 'drop' } }); const l = await self.registration.getNotifications({ tag: 'sos-drop' }); l.forEach((n) => n.close()); } catch (e) { /* abaikan */ }
+      return;
+    }
+  }
   const plock = d.kind === 'parking_lock';          // Kunci Parkir Pintar: motor bergeser saat mesin mati
+  const geo = d.kind === 'geofence', geoLeave = geo && d.sub === 'leave';   // Geofence real-time dari Worker: KELUAR lingkaran = tetap tampil sampai disentuh
   const opts = {
     body: String(d.body || '').slice(0, 300),
     icon: 'icon-192.png',
     badge: sos ? SOS_BADGE : 'icon-192.png',        // lencana segitiga peringatan khusus alarm SOS
     tag: String(d.tag || (sos ? 'sos' : 'info')).slice(0, 80),
     renotify: !String(d.tag || '').startsWith('tx-'),  // SOS baru tetap berbunyi lagi; transaksi (tag tx-<id>) diganti diam-diam, tidak bunyi ganda
-    requireInteraction: sos || plock,                // tidak hilang sendiri sampai disentuh (SOS & Kunci Parkir)
+    requireInteraction: sos || plock || geoLeave,    // tidak hilang sendiri sampai disentuh (SOS, Kunci Parkir, keluar geofence)
     silent: false,
-    vibrate: sos ? SOS_VIBRATE : plock ? [500, 150, 500, 150, 500] : [200, 100, 200],
+    vibrate: sos ? SOS_VIBRATE : plock ? [500, 150, 500, 150, 500] : geoLeave ? [400, 120, 400, 120, 400] : [200, 100, 200],
     timestamp: Number(d.ts) || Date.now(),
-    data: { url: String(d.url || './'), kind: d.kind || 'info', alarmId: d.alarmId || null, lat: d.lat, lon: d.lon, test: !!d.test },
+    data: { url: String(d.url || './'), kind: d.kind || 'info', alarmId: d.alarmId || null, lat: d.lat, lon: d.lon, test: !!d.test, sourceType: d.sourceType || '', senderUid: d.senderUid || '' },
     actions: sos ? [{ action: 'OPEN_SOS', title: 'Buka SOS' }, { action: 'ACK_SOS', title: 'Konfirmasi Aman' }]
-      : plock ? [{ action: 'PLOCK_CUTOFF', title: 'Matikan Mesin' }, { action: 'PLOCK_MAP', title: 'Buka Peta' }] : [],
+      : plock ? [{ action: 'PLOCK_CUTOFF', title: 'Matikan Mesin' }, { action: 'PLOCK_MAP', title: 'Buka Peta' }]
+      : geo ? [{ action: 'GEO_MAP', title: 'Buka Peta' }] : [],
   };
   // Dedup tag (A): app sedang terbuka (foreground) & notifikasi non-darurat => jangan tampilkan di bilah status (in-app toast cukup);
   // notifikasi dengan tag yang sama yang sudah tampil diganti, bukan ditumpuk.
@@ -101,9 +133,19 @@ self.addEventListener('notificationclick', (event) => {
     const app = wins.find((c) => c.url.startsWith(self.registration.scope));
     // ACK_SOS: SW tidak punya token login -> minta jendela aplikasi menutup alarm; tanpa jendela, buka ?sos=1&ack=1 (app mengonfirmasi setelah login siap).
     if (event.action === 'ACK_SOS') {
-      if (app) { app.postMessage({ type: 'sos-ack', payload: { alarmId: d.alarmId } }); return; }
+      await sosRememberAck(d.alarmId, Date.now());
       const u = new URL('./', self.registration.scope); u.searchParams.set('sos', '1'); u.searchParams.set('ack', '1'); if (d.alarmId) u.searchParams.set('alarm_id', d.alarmId);
+      // Jendela yang sedang tampil boleh dikirimi pesan; jendela yang masih memuat (pesan bisa hilang) dibawa ke tautan ack langsung agar konfirmasi tidak tercecer.
+      if (app && app.visibilityState === 'visible') { app.postMessage({ type: 'sos-ack', payload: { alarmId: d.alarmId } }); return; }
+      if (app && app.navigate) { try { await app.focus(); return await app.navigate(u.href); } catch (e) { /* jatuh ke openWindow */ } }
       return self.clients.openWindow(u.href);
+    }
+    // Geofence (keluar/tiba lingkaran): buka tab Lokasi + arahkan peta ke titik kejadian (BUKAN layar SOS).
+    if (d.kind === 'geofence') {
+      const gu = new URL('./', self.registration.scope); gu.searchParams.set('geo', '1');
+      if (isFinite(d.lat) && d.lat !== null) gu.searchParams.set('lat', d.lat); if (isFinite(d.lon) && d.lon !== null) gu.searchParams.set('lon', d.lon);
+      if (app) { await app.focus(); app.postMessage({ type: 'geo-open', payload: { lat: d.lat, lon: d.lon } }); return; }
+      return self.clients.openWindow(gu.href);
     }
     // Kunci Parkir Pintar: buka kendaraan (PLOCK_CUTOFF / badan notifikasi) atau peta (PLOCK_MAP). Pemutusan mesin TETAP lewat sidik jari/TOTP di aplikasi.
     if (d.kind === 'parking_lock') {
@@ -116,8 +158,11 @@ self.addEventListener('notificationclick', (event) => {
     // OPEN_SOS / ketuk badan notifikasi: buka jendela darurat /?sos=1 (index.html menampilkan layar merah + sirene)
     const u = new URL('./', self.registration.scope); u.searchParams.set('sos', '1');
     if (d.kind === 'sos') { u.searchParams.set('sos_alert', '1'); if (d.alarmId) u.searchParams.set('alarm_id', d.alarmId); if (d.test) u.searchParams.set('test', '1'); if (isFinite(d.lat) && d.lat !== null) u.searchParams.set('lat', d.lat); if (isFinite(d.lon) && d.lon !== null) u.searchParams.set('lon', d.lon); }
+    // v4.2.6: JANGAN hanya postMessage ke jendela yang mungkin masih memuat (pesan hilang => layar putih "Memuat..." tanpa overlay SOS).
+    // Selalu bawa jendela ke tautan darurat: skrip boot awal di index.html menampilkan layar merah seketika tanpa menunggu Firebase/Leaflet.
     if (app) {
-      await app.focus();
+      try { await app.focus(); } catch (e) { /* abaikan */ }
+      if (d.kind === 'sos' && app.navigate) { try { return await app.navigate(u.href); } catch (e) { /* jatuh ke postMessage */ } }
       app.postMessage({ type: 'sos-open', payload: { alarmId: d.alarmId, lat: d.lat, lon: d.lon, test: !!d.test, kind: d.kind } });
       return;
     }

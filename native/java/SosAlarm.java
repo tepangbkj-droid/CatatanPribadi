@@ -15,6 +15,8 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.service.notification.StatusBarNotification;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import java.util.Map;
 
 /**
  * Sirine darurat native: MediaPlayer berulang (loop) pada AudioAttributes.USAGE_ALARM sehingga tetap berbunyi walau HP mode senyap/getar
@@ -34,6 +36,41 @@ final class SosAlarm {
     private static Context appCtx;
 
     private SosAlarm() {}
+
+    /**
+     * v4.2.6 zero self-notification: SOS dari tombol HP (sourceType family_hp) TIDAK BOLEH membunyikan alarm penerima di HP pengirimnya sendiri.
+     * Payload FCM / dokumen active_sos membawa senderUid (uid Firebase pengirim); sama dengan uid yang login di perangkat ini = abaikan.
+     * SOS GPS tracker (vehicle_gps) tidak punya pengirim manusia (senderUid kosong / "iopgps") sehingga selalu berbunyi di semua HP, termasuk pemilik motor.
+     */
+    static boolean isOwnSos(Context c, Map<String, String> d) {
+        try {
+            if (d == null) return false;
+            String sender = d.get("senderUid");
+            if (sender == null || sender.isEmpty()) sender = d.get("senderId");
+            if (sender == null || sender.isEmpty() || "iopgps".equals(sender) || "gps-tracker".equals(sender)) return false;
+            String me = Store.prefs(c).getString("uid", "");
+            return !me.isEmpty() && me.equals(sender);
+        } catch (Throwable t) { return false; }
+    }
+
+    /** Catat bahwa SOS id ini sudah dikonfirmasi aman / dibatalkan (SOS_CLEARED, tombol notifikasi, layar merah). Dipakai agar FCM/polling yang terlambat tidak membunyikan ulang id yang sama. */
+    static void markAcked(Context c, String id, long at) {
+        try {
+            SharedPreferences.Editor e = Store.prefs(c).edit();
+            if (id != null && !id.isEmpty()) e.putString("sosAckId", id);
+            e.putLong("sosAckAt", at > 0 ? at : System.currentTimeMillis()).apply();
+        } catch (Throwable ignored) {}
+    }
+
+    /** true bila id ini sudah di-ack. id kosong (ack umum "semua") hanya menahan alarm yang waktunya <= waktu ack terakhir. */
+    static boolean wasAcked(Context c, String id, long alarmMs) {
+        try {
+            SharedPreferences p = Store.prefs(c);
+            if (id != null && !id.isEmpty() && id.equals(p.getString("sosAckId", ""))) return true;
+            long at = p.getLong("sosAckAt", 0);
+            return at > 0 && alarmMs > 0 && alarmMs <= at;
+        } catch (Throwable t) { return false; }
+    }
 
     static synchronized boolean isActive() { return active; }
     static synchronized String activeId() { return activeId; }

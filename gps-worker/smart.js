@@ -9,7 +9,6 @@ import { telegram, telegramConfig } from "./geo.js";
 import { kvGet, kvSet } from "./index.js";
 import { familyFids } from "./iopgps.js";
 import { weatherAt, rainWarning } from "./bmkg.js";
-import { parkingLockTick } from "./parkinglock.js";
 
 const VEH = "vehicle_primary";
 const KM_PER_L = 47, FUEL_ALERT_KM = 180, SERVICE_ALERT_KM = 100;
@@ -210,6 +209,6 @@ export async function watchdogTick(env, st) {
 /** Satu pintu untuk cron (entry.js). Semua dibungkus agar satu modul gagal tidak menjatuhkan yang lain. */
 export async function smartTick(env, st) {
   const run = (n, p) => p.catch((e) => console.error("smart", n, e && e.message));
-  await Promise.all([run("maint", maintenanceTick(env, st)), run("guard", guardTick(env, st)), run("watch", watchdogTick(env, st)), run("brief", briefingTick(env)),
-    run("plock", familyFids(env).catch(() => []).then((fids) => parkingLockTick(env, st, fids)))]);
+  await Promise.all([run("maint", maintenanceTick(env, st)), run("guard", guardTick(env, st)), run("watch", watchdogTick(env, st)), run("brief", briefingTick(env))]);
+  // Kunci Parkir Pintar (parkingLockTick) kini dijalankan iopTick (iopgps.js) tepat setelah posisi segar ditarik dari IOPGPS (v4.2.5).
 }

@@ -67,8 +67,15 @@ public class AppMessagingService extends FirebaseMessagingService {
             }
             return;
         }
-        if ("SOS_EMERGENCY".equals(type) || "SOS_SIREN".equals(type) || "sos".equals(type)) fireSos(this, d);
-        else if ("SOS_CLEARED".equals(type)) SosAlarm.stopAll(this);
+        if ("SOS_EMERGENCY".equals(type) || "SOS_SIREN".equals(type) || "sos".equals(type)) {
+            // v4.2.6: pengirim SOS HP tidak boleh menerima alarm atas aksinya sendiri (senderUid == uid yang login di perangkat ini): abaikan seluruh payload (juga tidak diteruskan ke plugin/JS).
+            if (SosAlarm.isOwnSos(this, d)) return;
+            fireSos(this, d);
+        } else if ("SOS_CLEARED".equals(type)) {
+            long at = 0; try { at = Long.parseLong(d.get("ackedAt") == null ? "0" : d.get("ackedAt")); } catch (Exception ignored) {}
+            SosAlarm.markAcked(this, d.get("alarmId"), at);
+            SosAlarm.stopAll(this);
+        }
         forwardToPlugin("sendRemoteMessage", RemoteMessage.class, m);
     }
 
@@ -93,7 +100,8 @@ public class AppMessagingService extends FirebaseMessagingService {
 
     static String sosBody(Map<String, String> d) {
         String name = d.get("name") == null || d.get("name").isEmpty() ? "Anggota" : d.get("name");
-        String src = "HP_KELUARGA".equals(d.get("source")) ? "HP " + name : "Motor GS10G";
+        boolean hp = "HP_KELUARGA".equals(d.get("source")) || "family_hp".equals(d.get("sourceType"));
+        String src = hp ? "HP " + name : "Motor GS10G";
         return d.get("body") != null && !d.get("body").isEmpty() ? d.get("body") : "Sumber: " + src + ". Ketuk untuk melihat lokasi dan membantu.";
     }
 
@@ -129,6 +137,10 @@ public class AppMessagingService extends FirebaseMessagingService {
             createChannels(me);
             if (d == null) d = new HashMap<>();
             String id = d.get("alarmId") != null ? d.get("alarmId") : (d.get("id") == null ? "" : d.get("id"));
+            // v4.2.6: lapis kedua (jalur FCM, polling active_sos, dan jembatan JS semuanya lewat sini): jangan bunyikan SOS milik sendiri atau yang sudah di-ack.
+            if (SosAlarm.isOwnSos(me, d)) return;
+            long alarmMs = 0; try { alarmMs = Long.parseLong(d.get("alarmMs") != null ? d.get("alarmMs") : (d.get("at") == null ? "0" : d.get("at"))); } catch (Exception ignored) {}
+            if (SosAlarm.wasAcked(me, id, alarmMs)) return;
             try { if (!id.isEmpty()) Store.prefs(me).edit().putString("lastSosId", id).apply(); } catch (Throwable ignored) {}   // cegah FamilyLocationService.sosWatch membunyikan ulang
             boolean started = false;
             try {                                                   // 1) layanan foreground: sirine tetap hidup setelah onMessageReceived selesai

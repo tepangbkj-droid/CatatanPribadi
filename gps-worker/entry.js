@@ -48,11 +48,11 @@ import { handleSnapRoads } from "./snap.js";
 import { handleTelegramWebhook, handleTelegramSetup } from "./telegram.js";
 import { withFirebaseEnv, fcmDiagnose, serviceAccount } from "./fcm.js";
 import { handleIop, handleCompat, iopTick, iopPrimary } from "./iopgps.js";
-import { handlePlacesSync, handleNotify, handlePing, trackerTick, pruneOld, decoratePos, telegramHealth, telegramConfig } from "./geo.js";
+import { handlePlacesSync, handleGeofenceStatus, handleNotify, handlePing, trackerTick, pruneOld, decoratePos, telegramHealth, telegramConfig } from "./geo.js";
 import { smartTick, pollingThrottled } from "./smart.js";
 import { handleNotifyTransaction, handleParseReceipt, handleBriefing, handleMaintenance, handlePresets, handlePresetUse } from "./bukukas.js";
 import { refreshState } from "./iopgps.js";
-import { handleFamilyLocation, handleFamilyLocations, handlePingLocation, handleFamilyState, handleFamilySosAck, handleFamilySos, handleRegisterFcm, familyTick } from "./family.js";
+import { handleFamilyLocation, handleFamilyLocations, handlePingLocation, handleFamilyState, handleFamilySosAck, handleFamilySosCancel, handleFamilySos, handleRegisterFcm, familyTick } from "./family.js";
 
 // Header keamanan tambahan untuk respons Worker lama (tanpa CSP agar audio/CCTV tidak terganggu).
 function hardened(res) {
@@ -615,13 +615,16 @@ export default {
     if (path === "/api/bukukas/presets/use") return handlePresetUse(req, env, ctx);           // Modul 2: catat pemakaian preset
     if (path === "/api/snap-roads") return handleSnapRoads(req, env, ctx);
     if (path === "/api/places/sync") return handlePlacesSync(req, env, ctx);
+    if (path === "/api/geofence/status") return handleGeofenceStatus(req, env, ctx);               // v4.2.5: lingkaran aktif di D1 + status inside/outside
     if (path === "/api/notify") return handleNotify(req, env, ctx);
     if (path === "/api/ping") return handlePing(req, env, ctx);
     if (path === "/api/family/location") return handleFamilyLocation(req, env, ctx);
     if (path === "/api/family/locations") return handleFamilyLocations(req, env, ctx);
     if (path === "/api/family/ping-location") return handlePingLocation(req, env, ctx);
     if (path === "/api/family/state" || path === "/api/family/status") return handleFamilyState(req, env, ctx);
-    if (path === "/api/family/sos") return handleFamilySos(req, env, ctx);
+    if (path === "/api/family/sos" || path === "/api/sos") return handleFamilySos(req, env, ctx);                    // v4.2.6: alias /api/sos
+    if (path === "/api/sos/ack") return handleFamilySosAck(req, env, ctx);
+    if (path === "/api/sos/cancel" || path === "/api/family/sos/cancel") return handleFamilySosCancel(req, env, ctx);
     if (path === "/api/push/register-fcm") return handleRegisterFcm(req, env, ctx);
     if (path === "/api/family/sos/ack") return handleFamilySosAck(req, env, ctx);
     // --- GPS tracker GS10G (portal IOPGPS): rute baru + UI lama dilayani dari data GS10G bila IOPGPS_PRIMARY != "0" ---

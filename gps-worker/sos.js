@@ -12,6 +12,9 @@ import { fcmReady, broadcast, setActiveSos } from "./fcm.js";
 export const SOURCE_LABEL = { HP_KELUARGA: "HP Anggota Keluarga", GPS_GS10G: "Motor GS10G" };
 // Teks sumber: HP anggota -> "HP <Nama>"; GPS tracker -> nama unit. SOS HP tidak pernah memakai label kendaraan.
 export const sourceText = (ev) => ev.source === "HP_KELUARGA" ? "HP " + (ev.name || "Anggota") : (SOURCE_LABEL[ev.source] || ev.source) + (ev.name ? " — " + ev.name : "");
+// v4.2.6: dua jalur SOS TERPISAH. family_hp = tombol SOS di HP anggota (pengirim TIDAK pernah dialarm); vehicle_gps = alarm SOS hardware tracker GS10G (seluruh keluarga).
+export const SOURCE_TYPE = { HP_KELUARGA: "family_hp", GPS_GS10G: "vehicle_gps" };
+export const sourceTypeOf = (ev) => SOURCE_TYPE[ev.source] || (ev.source === "family_hp" || ev.source === "vehicle_gps" ? ev.source : "vehicle_gps");
 const sosOrigin = (ev) => ev.source === "HP_KELUARGA" ? "family_sos" : "vehicle_sos";
 const esc = (v) => String(v === undefined || v === null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const hasPos = (a) => Number.isFinite(a.lat) && Number.isFinite(a.lng) && (a.lat || a.lng);
@@ -45,19 +48,20 @@ export async function fanout(env, ev, opt) {
   opt = opt || {};
   const pos = hasPos(ev), res = { id: ev.id, source: ev.source, at: Date.now() };
   const msg = sosTelegramMessage(env, ev);
-  const title = (ev.test ? "🧪 UJI — " : "") + (ev.title || "🆘 SOS DARURAT"), body = `${ev.source === "HP_KELUARGA" ? sourceText(ev) : (SOURCE_LABEL[ev.source] || ev.source) + (ev.name ? " • " + ev.name : "")} • ${wib(env, ev.alarmMs).slice(11, 16)}${ev.addr ? "\n" + ev.addr : ""}`;
+  const title = (ev.test ? "🧪 UJI — " : "") + (ev.title || "🆘 SOS DARURAT"), body = `Sumber: ${ev.source === "HP_KELUARGA" ? sourceText(ev) : (SOURCE_LABEL[ev.source] || ev.source)} • ${wib(env, ev.alarmMs).slice(11, 16)}${ev.addr ? "\n" + ev.addr : ""}`;
+  const stype = sourceTypeOf(ev), isHp = stype === "family_hp", senderUid = isHp && ev.senderId ? String(ev.senderId) : "", senderDeviceId = isHp && ev.senderDeviceId ? String(ev.senderDeviceId).slice(0, 80) : "";
   const tag = (ev.test ? "sos-test-" : "sos-") + ev.id;
   const url = `./?sos=1&sos_alert=1&alarm_id=${encodeURIComponent(ev.id)}${ev.test ? "&test=1" : ""}${pos ? `&lat=${ev.lat}&lon=${ev.lng}` : ""}`;
   const jobs = {
     telegram: telegram(env, msg.text, { html: true, buttons: msg.buttons, detail: true }),
-    web: (() => { const pl = { kind: "sos", sosKind: sosOrigin(ev), senderUid: ev.senderId && ev.senderId !== "iopgps" ? String(ev.senderId) : "", title, body, lat: pos ? ev.lat : null, lon: pos ? ev.lng : null, ts: ev.alarmMs, tag, url, alarmId: ev.id, test: !!ev.test, source: ev.source }, o = { urgency: "high", ttl: 6 * 3600 }; if (opt.email) return pushEmail(env, opt.email, pl, o); return opt.excludeEmail || opt.excludeEndpoint ? pushExcept(env, { email: opt.excludeEmail, endpoint: opt.excludeEndpoint }, pl, o) : pushAll(env, pl, o); })(),
+    web: (() => { const pl = { kind: "sos", sosKind: sosOrigin(ev), sourceType: stype, senderUid, senderDeviceId, title, body, lat: pos ? ev.lat : null, lon: pos ? ev.lng : null, ts: ev.alarmMs, tag, url, alarmId: ev.id, test: !!ev.test, source: ev.source }, o = { urgency: "high", ttl: 6 * 3600 }; if (opt.email) return pushEmail(env, opt.email, pl, o); return isHp && (opt.excludeEmail || opt.excludeEndpoint) ? pushExcept(env, { email: opt.excludeEmail, endpoint: opt.excludeEndpoint }, pl, o) : pushAll(env, pl, o); })(),
   };
   if (!ev.test) {
     const fids = (opt.fids || []).slice(0, 20);
-    jobs.fcm = fcmReady(env) ? Promise.all(fids.map((fid) => broadcast(env, fid, { type: "SOS_EMERGENCY", fullScreen: "true", source: ev.source, kind: ev.kind || "sos", name: ev.name || "", sosKind: sosOrigin(ev), senderId: ev.senderId || "iopgps", title, body, lat: pos ? ev.lat : "", lng: pos ? ev.lng : "", at: ev.alarmMs, tag, alarmId: ev.id }, { ttl: 0, exclude: (opt.excludeUids || []).map(String) }).catch(() => ({ targets: 0, sent: 0 }))))
+    jobs.fcm = fcmReady(env) ? Promise.all(fids.map((fid) => broadcast(env, fid, { type: "SOS_EMERGENCY", fullScreen: "true", source: ev.source, kind: ev.kind || "sos", name: ev.name || "", sosKind: sosOrigin(ev), sourceType: stype, senderUid, senderDeviceId, senderId: senderUid || "iopgps", title, body, lat: pos ? ev.lat : "", lng: pos ? ev.lng : "", at: ev.alarmMs, tag, alarmId: ev.id }, { ttl: 0, exclude: isHp ? (opt.excludeUids || []).map(String) : [], excludeTokens: isHp ? (opt.excludeTokens || []).map(String) : [] }).catch(() => ({ targets: 0, sent: 0 }))))
       .then((rs) => ({ families: fids.length, targets: rs.reduce((n, r) => n + r.targets, 0), sent: rs.reduce((n, r) => n + r.sent, 0) })) : Promise.resolve({ skipped: "FCM belum dikonfigurasi (FIREBASE_SERVICE_ACCOUNT_JSON; lihat fcmError di /api/health)" });
     jobs.native = pushNativeSos(env, { isSos: true, senderId: ev.source === "HP_KELUARGA" && ev.senderId ? String(ev.senderId) : "", name: ev.source === "HP_KELUARGA" ? sourceText(ev) : (ev.name || SOURCE_LABEL[ev.source]), lat: pos ? ev.lat : NaN, lon: pos ? ev.lng : NaN }, null);
-    jobs.firestore = Promise.all(fids.map((fid) => setActiveSos(env, fid, { alarmId: ev.id, source: ev.source, kind: ev.kind, title: ev.title, body, address: ev.addr, lat: pos ? ev.lat : "", lng: pos ? ev.lng : "", name: ev.name, alarmMs: ev.alarmMs, senderId: ev.source === "HP_KELUARGA" ? ev.senderId : "", sosKind: sosOrigin(ev) }).catch(() => false))).then((r) => ({ docs: r.filter(Boolean).length }));
+    jobs.firestore = Promise.all(fids.map((fid) => setActiveSos(env, fid, { alarmId: ev.id, source: ev.source, kind: ev.kind, title: ev.title, body, address: ev.addr, lat: pos ? ev.lat : "", lng: pos ? ev.lng : "", name: ev.name, alarmMs: ev.alarmMs, senderId: senderUid, senderUid, senderDeviceId, sourceType: stype, sosKind: sosOrigin(ev) }).catch(() => false))).then((r) => ({ docs: r.filter(Boolean).length }));
   }
   const keys = Object.keys(jobs), out = await Promise.allSettled(keys.map((k) => jobs[k]));
   keys.forEach((k, i) => { res[k] = out[i].status === "fulfilled" ? out[i].value : { error: String(out[i].reason && out[i].reason.message || out[i].reason).slice(0, 100) }; });

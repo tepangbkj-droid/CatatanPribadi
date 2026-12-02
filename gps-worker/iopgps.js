@@ -18,11 +18,12 @@
 // =====================================================================================
 import { authenticate, totpAttempt, kvGet, kvSet, pushAll, pushEmail, pushNativeSos, audioUpload, audioList } from "./index.js";
 import { reply, corsFor, SEC_HEADERS, originOk, rateLimit, rateLimitMem, clientIp, audit, securityAudit, assertNotBlocked, recordFailure, clearFailures, HttpError, cleanText, validLat, validLng, isNum, FID_RE } from "./security.js";
-import { telegram, telegramConfig, telegramHealth } from "./geo.js";
+import { telegram, telegramConfig, telegramHealth, vehicleGeofenceTick } from "./geo.js";
 import { fanout, SOURCE_LABEL } from "./sos.js";
+import { getVehicleAck, recordVehicleAck, vehicleSuppressReason, claimVehicleCooldown, sosWindowMs, sosActiveTtlMs } from "./sosstate.js";
 import { fcmReady, broadcast, clearActiveSos } from "./fcm.js";
 import { replayGuard } from "./replay.js";
-import { getLock, setLock } from "./parkinglock.js";
+import { getLock, setLock, parkingLockTick } from "./parkinglock.js";
 import { bioStatus, bioRegisterOptions, bioRegisterVerify, bioChallenge, bioDelete, bioVerifyAssertion } from "./biometric.js";
 import { rangeFromParams, dayStartMs, distM, parsePortalTrack, mergePoints, summarize, downsample, logTrackPoint, dbPoints, kmFromDb, dailyKm, pruneTrack } from "./track.js";
 
@@ -483,8 +484,9 @@ function rowsOf(j) { const d = j && j.data; return Array.isArray(d) ? d : (d && 
 const BUILTIN_SOS = new Set(["99"]), BUILTIN_EMERGENCY = new Set(["11", "131"]);
 // "99", 99, "99.0", " 099 " -> "99"
 const normType = (v) => String(v === undefined || v === null ? "" : v).trim().replace(/\.0+$/, "").replace(/^0+(?=\d)/, "");
-// Alarm kritis boleh sedikit lebih tua dari batas alarm biasa (cron/portal sempat terlambat) tapi tetap hanya SEKALI (D1 INSERT OR IGNORE). Bawaan 120 menit.
-const criticalMaxAgeMs = (env) => Math.max(maxAgeMs(env), (Number(env.IOPGPS_CRITICAL_MAX_AGE_MIN) || 120) * 60000);
+// v4.2.6: alarm kritis hanya boleh membunyikan SOS bila waktu KEJADIAN (alarmTime) paling lama 5-10 menit lalu (bawaan 10; IOPGPS_SOS_WINDOW_MIN) dan
+// hanya SEKALI (D1 INSERT OR IGNORE). Dulu 120 menit -> alarm historis di daftar portal ikut membunyikan SOS. Lihat juga sosstate.js (ack + cooldown).
+const criticalMaxAgeMs = (env) => sosWindowMs(env);
 export function kindOfType(env, type) {
   type = normType(type);
   if (BUILTIN_SOS.has(type)) return "sos";
@@ -518,24 +520,33 @@ const rememberAlarm = (id) => { seenAlarm.set(id, Date.now()); if (seenAlarm.siz
 export async function pollAlarms(env) {
   const imei = imeiOf(env), now = Date.now();
   const j = await iopFetch(env, `/rest/device/statistics/alarm/detail/v2?needCount=true&imei=${imei}&currentPage=1&pageSize=20&lang=id&source=25`);
-  const fresh = []; let parking = null;
+  const fresh = []; let parking = null, ack = null;
   for (const r of rowsOf(j).slice(0, 20)) {
     const type = normType(pick(r, ["alarmTypeId", "alarmType", "alarmTypeID", "typeId", "type"])), pname = cleanText(pick(r, ["alarmTypeName", "alarmName", "typeName"]) || ALARM_LABELS[type] || ("Alarm " + type), 80);
     if (kindOfType(env, type) === "theft" && parking === null) parking = await parkingActive(env);
     const c = classify(env, type, pname, parking), name = cleanText(c.label, 80);
-    const alarmMs = toMs(pick(r, ["alarmTime", "gpsTime", "time"])) || now, gpsMs = toMs(pick(r, ["gpsTime"])) || alarmMs;
+    // v4.2.6: waktu kejadian WAJIB dari portal (alarmTime, lalu gpsTime/time). Tanpa waktu = 0 (tidak pernah dianggap "baru"; dulu jatuh ke now sehingga alarm lama terlihat segar).
+    const alarmMsRaw = toMs(pick(r, ["alarmTime", "gpsTime", "time"])), alarmMs = alarmMsRaw || now, gpsMs = toMs(pick(r, ["gpsTime"])) || alarmMs;
     const id = String(pick(r, ["deviceAlarmId", "id"]) ?? `${type}:${alarmMs}`).slice(0, 80);
     const lat = Number(pick(r, ["lat", "latitude"])), lng = Number(pick(r, ["lng", "lon", "longitude"]));
     const addr = cleanText(pick(r, ["address", "addr", "location", "position"]) || "", 160);
     if (seenAlarm.has(id)) continue;                                  // sudah diproses isolate ini: nol tulis/baca D1
     rememberAlarm(id);
-    const ins = await env.DB.prepare("INSERT OR IGNORE INTO processed_alarms(alarm_id,imei,type,name,alarm_ms,gps_ms,lat,lng,address,emergency,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
-      .bind(id, imei, type, name, alarmMs, gpsMs, validLat(lat) ? lat : null, validLng(lng) ? lng : null, addr, c.emergency, now).run();
+    // Penyaring SOS kendaraan (kritis): alarm yang sudah basi / sudah di-ack dicatat SUDAH DITUTUP (dismissed_at) agar tidak tampil "nyangkut" dan tidak membunyikan apa pun.
+    let suppress = null;
+    if (c.emergency) {
+      if (!ack) ack = await getVehicleAck(env);
+      suppress = vehicleSuppressReason(env, { id, alarmMs: alarmMsRaw }, now, ack);
+    }
+    const ins = await env.DB.prepare("INSERT OR IGNORE INTO processed_alarms(alarm_id,imei,type,name,alarm_ms,gps_ms,lat,lng,address,emergency,dismissed_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(id, imei, type, name, alarmMs, gpsMs, validLat(lat) ? lat : null, validLng(lng) ? lng : null, addr, c.emergency, suppress ? now : null, now).run();
     if ((type === "141" || type === "142") && ins && ins.meta && ins.meta.changes > 0) await confirmCommandByAlarm(env, type === "141").catch(() => {});
+    const isNew = !!(ins && ins.meta && ins.meta.changes > 0);
+    if (suppress && isNew) console.log("iop alarm ditahan", JSON.stringify({ id, type, why: suppress }));
     // Alarm baru & masih segar diberitahukan; getaran/perpindahan (3/4) di luar Mode Parkir hanya dicatat, tidak membunyikan apa pun.
     const quiet = c.kind === "silent" || (kindOfType(env, type) === "theft" && !c.emergency);
-    if (ins && ins.meta && ins.meta.changes > 0 && !quiet && now - alarmMs <= (c.emergency ? criticalMaxAgeMs(env) : maxAgeMs(env))) fresh.push({ id, type, kind: c.kind, name, alarmMs, lat, lng, addr, emergency: c.emergency });
-    if (c.emergency) console.log("iop alarm kritis", JSON.stringify({ id, type, kind: c.kind, name }));
+    if (isNew && !quiet && !suppress && (alarmMsRaw ? now - alarmMs <= (c.emergency ? criticalMaxAgeMs(env) : maxAgeMs(env)) : false)) fresh.push({ id, type, kind: c.kind, name, alarmMs, lat, lng, addr, emergency: c.emergency });
+    if (c.emergency && !suppress) console.log("iop alarm kritis", JSON.stringify({ id, type, kind: c.kind, name }));
   }
   fresh.sort((a, b) => b.emergency - a.emergency);
   // satu alarm gagal diumumkan tidak boleh menghentikan alarm kritis lain (allSettled)
@@ -608,7 +619,20 @@ async function notifyAlarm(env, a, opt) {
     const t = await telegram(env, text, { detail: true });
     return { id: a.id, emergency: false, at: Date.now(), telegram: !!t.ok, telegramError: t.error || null };
   }
-  // Darurat (SOS fisik 1, cabut aki 11, getar parkir/anti-maling, zona aman): SAMA PERSIS dengan SOS dari HP -> pipeline terpadu sos.js.
+  // v4.2.6 gerbang SOS kendaraan (bukan uji): jendela waktu 5-10 menit + status Konfirmasi Aman (ack) di D1 + cooldown 3-5 menit per jenis alarm.
+  // Alarm yang ditahan langsung ditutup (dismissed_at) supaya tidak tampil "nyangkut" di layar keluarga dan tidak dipicu ulang polling/cron berikutnya.
+  if (!opt.test) {
+    const now = Date.now();
+    let why = vehicleSuppressReason(env, { id: a.id, alarmMs: a.alarmMs }, now, await getVehicleAck(env));
+    if (!why && !(await claimVehicleCooldown(env, a.kind || a.type, a.id, now))) why = "cooldown";
+    if (why) {
+      await env.DB.prepare("UPDATE processed_alarms SET dismissed_at=? WHERE alarm_id=? AND dismissed_at IS NULL").bind(now, String(a.id).slice(0, 80)).run().catch(() => {});
+      alarmMem.emg = null;
+      console.log("iop sos ditahan", JSON.stringify({ id: a.id, kind: a.kind, why }));
+      return { id: a.id, emergency: true, at: now, suppressed: why };
+    }
+  }
+  // Darurat (SOS fisik 1, cabut aki 11, getar parkir/anti-maling, zona aman): jalur terpadu sos.js, sumber "vehicle_gps" (terpisah dari SOS HP "family_hp").
   const ev = { id: a.id, source: "GPS_GS10G", kind: a.kind === "sos" ? "vehicle_sos" : a.kind, name: unitName(env), alarmMs: a.alarmMs, lat: hasPos ? a.lat : NaN, lng: hasPos ? a.lng : NaN, addr: a.addr, speed: sp, acc: st && typeof st.acc === "boolean" ? st.acc : undefined, voltage: st && isNum(st.voltageV) ? st.voltageV : NaN, test: !!opt.test,
     title: a.kind === "theft" ? "🚨 PERINGATAN ANTI-MALING" : a.kind === "battery" ? "🔌🚨 DARURAT AKI DICABUT" : "🆘 DARURAT SOS GPS", kindLabel: a.name + (a.type ? " (kode " + a.type + ")" : "") };
   const fids = opt.test ? [] : await familyFids(env).catch(() => []);
@@ -620,17 +644,29 @@ async function notifyAlarm(env, a, opt) {
 // Konfirmasi aman (dipakai tombol Telegram & rute dismiss): tutup alarm di D1 + matikan active_sos Firestore semua keluarga (sirine HP berhenti serentak).
 export async function dismissEmergency(env, id, by) {
   const now = Date.now(), pref = id ? String(id).slice(0, 80) : "";
+  // v4.2.6: simpan ack di D1 (sos_ack_state) SEBELUM menutup baris: alarm kendaraan dengan id ini / waktu <= sekarang tidak akan dipicu ulang polling/cron (walau portal masih menampilkannya).
+  // Ack SOS HP (id "HP-...") tidak menyentuh status kendaraan: kedua jalur SOS terpisah.
+  let ackIds = [];
+  if (!pref || !pref.startsWith("HP-")) {
+    try {
+      const q = pref ? await env.DB.prepare("SELECT alarm_id FROM processed_alarms WHERE emergency=1 AND type <> 'HP_SOS' AND (alarm_id=? OR alarm_id LIKE ?)").bind(pref, pref.replace(/[%_]/g, "") + "%").all()
+        : await env.DB.prepare("SELECT alarm_id FROM processed_alarms WHERE emergency=1 AND type <> 'HP_SOS' AND dismissed_at IS NULL").all();
+      ackIds = ((q && q.results) || []).map((x) => x.alarm_id);
+    } catch (e) { /* tabel belum ada */ }
+    if (pref) ackIds.push(pref);
+    await recordVehicleAck(env, { ids: ackIds, at: now, by });
+  }
   const r = pref ? await env.DB.prepare("UPDATE processed_alarms SET dismissed_at=? WHERE emergency=1 AND dismissed_at IS NULL AND (alarm_id=? OR alarm_id LIKE ?)").bind(now, pref, pref.replace(/[%_]/g, "") + "%").run()
     : await env.DB.prepare("UPDATE processed_alarms SET dismissed_at=? WHERE emergency=1 AND dismissed_at IS NULL").bind(now).run();
   alarmMem.emg = null;
   const fids = await familyFids(env).catch(() => []);
   const cleared = await Promise.allSettled(fids.map((f) => clearActiveSos(env, f, by)));
-  if (fcmReady(env)) await Promise.allSettled(fids.map((f) => broadcast(env, f, { type: "SOS_CLEARED", alarmId: pref, at: now }, { ttl: 60 })));   // data-only: sirine native di semua HP berhenti
-  return { changed: (r.meta && r.meta.changes) || 0, families: fids.length, cleared: cleared.filter((x) => x.status === "fulfilled" && x.value).length, at: now, by: by || null };
+  if (fcmReady(env)) await Promise.allSettled(fids.map((f) => broadcast(env, f, { type: "SOS_CLEARED", alarmId: pref, ackedAt: now, at: now }, { ttl: 60 })));   // data-only: sirine native di semua HP berhenti
+  return { changed: (r.meta && r.meta.changes) || 0, families: fids.length, cleared: cleared.filter((x) => x.status === "fulfilled" && x.value).length, at: now, by: by || null, ackedAt: now };
 }
 // HANYA alarm hardware GPS tracker: SOS tombol HP (type HP_SOS) tidak pernah ikut status/notifikasi kendaraan.
 async function activeEmergencies(env) {
-  const r = await env.DB.prepare("SELECT alarm_id,type,name,alarm_ms,lat,lng,address FROM processed_alarms WHERE emergency=1 AND dismissed_at IS NULL AND type <> 'HP_SOS' AND alarm_ms > ? ORDER BY alarm_ms DESC LIMIT 5").bind(Date.now() - 7 * 86400000).all();
+  const r = await env.DB.prepare("SELECT alarm_id,type,name,alarm_ms,lat,lng,address FROM processed_alarms WHERE emergency=1 AND dismissed_at IS NULL AND type <> 'HP_SOS' AND alarm_ms > ? ORDER BY alarm_ms DESC LIMIT 5").bind(Date.now() - sosActiveTtlMs(env)).all();
   return r.results || [];
 }
 async function recentAlarms(env, limit) {
@@ -767,6 +803,13 @@ export async function iopTick(env) {
     await autoParkTick(env, tickState).catch((e) => console.error("iop autopark", e && e.message));    // dulu: agar safeZoneTick memakai status parkir terbaru
     await safeZoneTick(env, tickState).catch((e) => console.error("iop safezone", e && e.message));
     await voltageTick(env, tickState).catch((e) => console.error("iop voltage", e && e.message));
+    // v4.2.5 REAL-TIME: begitu posisi segar ditarik dari IOPGPS, langsung evaluasi (1) lingkaran geofence aktif keluarga (inside->outside = Telegram + Web Push + FCM
+    // dari Worker) dan (2) radius Kunci Parkir Pintar. Berjalan paralel; satu gagal tidak menahan yang lain. Kunci Parkir dipindah dari smartTick ke sini
+    // supaya memakai titik yang sama persis dengan yang baru ditarik (bukan salinan cache) dan tidak terhitung dua kali per menit.
+    await Promise.all([
+      vehicleGeofenceTick(env, tickState).catch((e) => console.error("iop geofence", e && e.message)),
+      parkingLockTick(env, tickState, () => familyFids(env)).catch((e) => console.error("iop parkinglock", e && e.message)),
+    ]);
   }
   await alarmCheck(env, {}).catch((e) => console.error("iop alarms", e && e.error));
   if (new Date().getUTCMinutes() % 5 === 0) await readMileage(env, true).catch(() => {});
@@ -983,7 +1026,7 @@ export async function handleIop(req, env, ctx) {
     const dr = await dismissEmergency(env, id, who.email), r = { meta: { changes: dr.changed } };
     await audit(env, req, who, "iop_alarm_dismiss", null, { id: id || "all" });
     await securityAudit(env, req, who, "alarm_ack", true, { id: id || "all", via: b.via === "siren" ? "siren" : "button" });
-    return reply(env, req, { ok: true, changed: (r.meta && r.meta.changes) || 0 });
+    return reply(env, req, { ok: true, changed: (r.meta && r.meta.changes) || 0, ackedAt: dr.ackedAt || Date.now() });
   });
   if (path === "/api/device/alarm-ping") return wrapLight(req, env, async (who) => {      // dipanggil tiap 6 dtk saat layar terbuka; nol D1 saat aman
     let info = { alarmNo: null, changed: false, polled: false }, warning = null;

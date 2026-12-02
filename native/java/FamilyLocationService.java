@@ -648,12 +648,19 @@ public class FamilyLocationService extends Service implements LocationListener {
             JSONObject j = new JSONObject(sc.hasNext() ? sc.next() : "{}"); c.disconnect();
             JSONObject f = j.optJSONObject("fields"); if (f == null) return;
             String status = sv(f, "status"), alarmId = sv(f, "alarmId");
-            if ("CLEARED".equals(status)) { if (SosAlarm.isActive()) SosAlarm.stopAll(this); return; }
+            if ("CLEARED".equals(status) || "RESOLVED".equals(status)) {      // v4.2.6: Worker menulis RESOLVED; ingat id yang di-ack supaya FCM/polling terlambat tidak membunyikan ulang
+                long ackAt = 0; try { ackAt = Long.parseLong(f.has("ackedAt") ? f.getJSONObject("ackedAt").optString("integerValue", "0") : "0"); } catch (Exception ignored) {}
+                SosAlarm.markAcked(this, alarmId, ackAt);
+                if (SosAlarm.isActive()) SosAlarm.stopAll(this);
+                return;
+            }
             long alarmMs = 0; try { alarmMs = Long.parseLong(f.has("alarmMs") ? f.getJSONObject("alarmMs").optString("integerValue", "0") : "0"); } catch (Exception ignored) {}
             if (!"ACTIVE".equals(status) || alarmId.isEmpty() || now - alarmMs > 10 * 60_000L) return;
             if (alarmId.equals(p.getString("lastSosId", ""))) return;
             java.util.HashMap<String, String> d = new java.util.HashMap<>();
-            for (String k : new String[]{ "alarmId", "source", "kind", "title", "body", "name", "lat", "lng", "address" }) d.put(k, sv(f, k));
+            for (String k : new String[]{ "alarmId", "source", "sourceType", "senderUid", "senderId", "senderDeviceId", "kind", "title", "body", "name", "lat", "lng", "address" }) d.put(k, sv(f, k));
+            d.put("alarmMs", String.valueOf(alarmMs));
+            if (SosAlarm.isOwnSos(this, d)) return;            // v4.2.6: SOS HP milik sendiri tidak membunyikan alarm penerima
             d.put("tag", "sos-" + alarmId);
             AppMessagingService.fireSos(this, d);
         } catch (Exception ignored) {}
@@ -711,7 +718,8 @@ public class FamilyLocationService extends Service implements LocationListener {
                 if (c[1] >= 2 && now - fenceSince.get(id) >= FENCE_CONFIRM_MS) {          // anti-jitter: 2 ping & >=60 dtk
                     fenceCand.remove(id); fenceSince.remove(id);
                     if (nowIn) inside.add(id); else inside.remove(id);
-                    notifyWorker(nowIn ? "geo_arrive" : "geo_leave", o.getString("name"), l, -1);
+                    // v4.2.5: keluar/tiba lingkaran kini dievaluasi & dikirim REAL-TIME oleh Worker dari laporan /api/family/location (Telegram + Web Push + FCM),
+                    // jadi service ini TIDAK lagi memanggil /api/notify untuk geofence (mencegah pesan ganda). Status inside lokal tetap dijaga.
                 }
             }
             p.edit().putString("fenceIn", android.text.TextUtils.join(",", inside)).apply();
