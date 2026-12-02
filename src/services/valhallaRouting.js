@@ -221,3 +221,32 @@ export function fmtDuration(sec) {
   const m = Math.max(1, Math.round(sec / 60));
   return m < 60 ? `${m} mnt` : `${Math.floor(m / 60)} j ${m % 60} mnt`;
 }
+
+// ---------- pratinjau rute: CCTV ATCS sepanjang jalur + cuaca tujuan ----------
+/** Rute -> [{lat,lng}] (format yang dipakai CctvPublic.alongRoute / MapPro.routePreview). */
+export const routeLatLng = (route) => route.coordinates.map(([lat, lon]) => ({ lat, lng: lon }));
+
+/** Kurangi titik shape menjadi <= maxN titik (titik awal & akhir selalu dipertahankan) supaya pencarian CCTV tetap ringan. */
+export function downsampleRoute(pts, maxN = 400) {
+  if (!Array.isArray(pts) || pts.length <= maxN || maxN < 2) return pts || [];
+  const step = (pts.length - 1) / (maxN - 1), out = [];
+  for (let i = 0; i < maxN - 1; i++) out.push(pts[Math.round(i * step)]);
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+/**
+ * Bahan siap pakai untuk window.MapPro.routePreview(map, input) / event "nav:route".
+ * @param {Route} route  hasil getMotorRoute()
+ * @param {{name?:string}} [dest] nama tujuan (opsional); koordinat tujuan = titik akhir rute
+ */
+export function buildRoutePreviewInput(route, dest = {}) {
+  const pts = downsampleRoute(routeLatLng(route), 400), last = pts[pts.length - 1];
+  return { pts, total: route.cumM[route.cumM.length - 1], dur: route.durationSec, dest: { lat: last.lat, lng: last.lng, name: dest.name || "" } };
+}
+
+/** Kirim event "nav:route" (didengarkan map-pro.js) setelah rute dihitung. */
+export function emitRoutePreview(map, route, dest) {
+  if (typeof window === "undefined") return;
+  try { window.dispatchEvent(new CustomEvent("nav:route", { detail: { map, ...buildRoutePreviewInput(route, dest) } })); } catch (e) { /* abaikan */ }
+}
