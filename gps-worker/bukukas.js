@@ -4,6 +4,8 @@
 //   POST /api/parse-receipt       Modul 4   : gambar struk / bukti QRIS myBCA -> { amount, merchant, category, date }
 //   GET  /api/briefing            Modul 3   : briefing pagi 06:30 WIB untuk banner halaman Transportasi
 //   GET|POST /api/vehicle/maintenance Modul 1: status BBM/servis + reset (refuel | oil_engine | oil_gear | cvt_brake | set_odometer)
+//   GET|POST|PUT|DELETE /api/bukukas/presets  Modul 2: preset transaksi 1-tap (CRUD, dibagi per keluarga; D1 bukukas_presets, migrasi 0010)
+//   POST /api/bukukas/presets/use     Modul 2: catat pemakaian preset (urutan favorit)
 // =====================================================================================
 import { guarded, reply, HttpError, cleanText, isNum, rateLimit } from "./security.js";
 import { fcmReady, broadcast } from "./fcm.js";
@@ -105,5 +107,85 @@ export function handleMaintenance(req, env, ctx) {
     if (post) { const b = await readJson(req, 2000); if (!(await maintenanceAction(env, String(b.action || ""), b.value))) throw new HttpError(400, "bad_action", "action tidak dikenal"); }
     const r = await getMaintenance(env);
     return reply(env, req, { ok: true, maintenance: { odometerKm: r.last_odometer_km, fuelTripKm: r.fuel_trip_km, fuelEstLiters: Math.round((r.fuel_trip_km / 47) * 10) / 10, oilEngineRemKm: r.oil_engine_rem_km, oilGearRemKm: r.oil_gear_rem_km, cvtBrakeRemKm: r.cvt_brake_rem_km, updatedAt: r.updated_at } });
+  });
+}
+
+// ---------- Preset transaksi 1-tap (Modul 2) ----------
+// Semua rute lewat guarded(): origin allowlist + rate limit IP + Firebase ID Token + anggota keluarga sah + rate limit uid.
+// Tulis (POST/PUT/DELETE) mendapat batas tambahan 20/menit per uid. Ubah/hapus hanya oleh pembuat atau owner.
+const PRESET_ID_RE = /^[A-Za-z0-9_-]{8,40}$/;
+const PRESET_MAX = 30;                                           // batas preset per keluarga
+const presetRow = (r) => ({ id: r.id, type: r.type, label: r.label, amount: r.amount, categoryId: r.category_id || "", categoryName: r.category_name || "", note: r.note || "", icon: r.icon || "", sortOrder: r.sort_order, useCount: r.use_count, lastUsedAt: r.last_used_at, createdBy: r.created_by, updatedAt: r.updated_at });
+const newPresetId = () => { const b = new Uint8Array(12); crypto.getRandomValues(b); return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join(""); };
+const needDb = (env) => { if (!env.DB) throw new HttpError(503, "no_db", "database belum tersambung"); };
+const dbErr = (e) => { const m = String((e && e.message) || e); if (/no such table/i.test(m)) throw new HttpError(503, "no_migration", "jalankan migrasi 0010_bukukas_presets.sql dulu"); throw e; };
+
+function parsePreset(b, partial) {
+  const o = {};
+  if (!partial || b.type !== undefined) { if (b.type !== "income" && b.type !== "expense") throw new HttpError(400, "bad_type", "type harus income atau expense"); o.type = b.type; }
+  if (!partial || b.label !== undefined) { const l = cleanText(b.label, 40); if (!l) throw new HttpError(400, "bad_label", "label wajib diisi (maks 40 karakter)"); o.label = l; }
+  if (!partial || b.amount !== undefined) { const a = Math.round(Number(b.amount == null || b.amount === "" ? 0 : b.amount)); if (!isNum(a) || a < 0 || a > 1e12) throw new HttpError(400, "bad_amount", "nominal tidak valid (0 = tanya saat dipakai)"); o.amount = a; }
+  if (b.categoryId !== undefined) { const c = String(b.categoryId || ""); if (c && !/^[A-Za-z0-9_-]{1,64}$/.test(c)) throw new HttpError(400, "bad_category", "categoryId tidak valid"); o.category_id = c || null; }
+  if (b.categoryName !== undefined) o.category_name = cleanText(b.categoryName, 40) || null;
+  if (b.note !== undefined) o.note = cleanText(b.note, 80) || null;
+  if (b.icon !== undefined) o.icon = cleanText(b.icon, 24) || null;
+  if (b.sortOrder !== undefined) { const n = Math.round(Number(b.sortOrder)); if (!isNum(n) || n < 0 || n > 9999) throw new HttpError(400, "bad_sort", "sortOrder 0-9999"); o.sort_order = n; }
+  return o;
+}
+
+async function listPresets(env, fid) {
+  const { results } = await env.DB.prepare("SELECT * FROM bukukas_presets WHERE fid = ? ORDER BY sort_order ASC, use_count DESC, created_at ASC LIMIT ?").bind(fid, PRESET_MAX).all();
+  return (results || []).map(presetRow);
+}
+
+export function handlePresets(req, env, ctx) {
+  const m = req.method, ok = m === "GET" || m === "POST" || m === "PUT" || m === "DELETE";
+  return guarded(env, req, ctx, { name: "bkpreset", method: ok ? m : "GET", methods: "GET, POST, PUT, DELETE, OPTIONS", uidLimit: 40 }, async (who) => {
+    needDb(env);
+    try {
+      if (m === "GET") return reply(env, req, { ok: true, presets: await listPresets(env, who.fid), max: PRESET_MAX });
+      await rateLimit(env, "uid:bkpreset-w:" + who.uid, 20, 60);
+      const url = new URL(req.url);
+      if (m === "DELETE") {
+        const id = String(url.searchParams.get("id") || ""); if (!PRESET_ID_RE.test(id)) throw new HttpError(400, "bad_id", "id preset tidak valid");
+        const row = await env.DB.prepare("SELECT created_by FROM bukukas_presets WHERE id = ? AND fid = ?").bind(id, who.fid).first();
+        if (!row) throw new HttpError(404, "not_found", "preset tidak ditemukan");
+        if (row.created_by !== who.uid && who.role !== "owner") throw new HttpError(403, "forbidden", "hanya pembuat atau pemilik yang boleh menghapus");
+        await env.DB.prepare("DELETE FROM bukukas_presets WHERE id = ? AND fid = ?").bind(id, who.fid).run();
+        return reply(env, req, { ok: true, deleted: id });
+      }
+      const b = await readJson(req, 4000), now = Date.now();
+      if (m === "POST") {
+        const o = parsePreset(b, false);
+        const c = await env.DB.prepare("SELECT COUNT(*) AS n FROM bukukas_presets WHERE fid = ?").bind(who.fid).first();
+        if (c && c.n >= PRESET_MAX) throw new HttpError(409, "limit", "maksimal " + PRESET_MAX + " preset per keluarga");
+        const id = newPresetId();
+        await env.DB.prepare("INSERT INTO bukukas_presets(id,fid,type,label,amount,category_id,category_name,note,icon,sort_order,use_count,last_used_at,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,0,0,?,?,?)")
+          .bind(id, who.fid, o.type, o.label, o.amount, o.category_id || null, o.category_name || null, o.note || null, o.icon || null, o.sort_order || 0, who.uid, now, now).run();
+        return reply(env, req, { ok: true, preset: presetRow(await env.DB.prepare("SELECT * FROM bukukas_presets WHERE id = ?").bind(id).first()) }, 201);
+      }
+      // PUT: ubah sebagian field
+      const id = String(b.id || ""); if (!PRESET_ID_RE.test(id)) throw new HttpError(400, "bad_id", "id preset tidak valid");
+      const row = await env.DB.prepare("SELECT created_by FROM bukukas_presets WHERE id = ? AND fid = ?").bind(id, who.fid).first();
+      if (!row) throw new HttpError(404, "not_found", "preset tidak ditemukan");
+      if (row.created_by !== who.uid && who.role !== "owner") throw new HttpError(403, "forbidden", "hanya pembuat atau pemilik yang boleh mengubah");
+      const o = parsePreset(b, true), keys = Object.keys(o);
+      if (!keys.length) throw new HttpError(400, "empty", "tidak ada field yang diubah");
+      await env.DB.prepare("UPDATE bukukas_presets SET " + keys.map((k) => k + " = ?").join(", ") + ", updated_at = ? WHERE id = ? AND fid = ?").bind(...keys.map((k) => o[k]), now, id, who.fid).run();
+      return reply(env, req, { ok: true, preset: presetRow(await env.DB.prepare("SELECT * FROM bukukas_presets WHERE id = ?").bind(id).first()) });
+    } catch (e) { return dbErr(e); }
+  });
+}
+
+// Catat pemakaian preset (naikkan use_count) supaya favorit tampil paling depan. Transaksi sendiri tetap ditulis klien ke Firestore.
+export function handlePresetUse(req, env, ctx) {
+  return guarded(env, req, ctx, { name: "bkpreset-use", uidLimit: 60 }, async (who) => {
+    needDb(env);
+    const b = await readJson(req, 1000), id = String(b.id || ""); if (!PRESET_ID_RE.test(id)) throw new HttpError(400, "bad_id", "id preset tidak valid");
+    try {
+      const r = await env.DB.prepare("UPDATE bukukas_presets SET use_count = use_count + 1, last_used_at = ? WHERE id = ? AND fid = ?").bind(Date.now(), id, who.fid).run();
+      if (!r.meta || !r.meta.changes) throw new HttpError(404, "not_found", "preset tidak ditemukan");
+      return reply(env, req, { ok: true });
+    } catch (e) { return dbErr(e); }
   });
 }

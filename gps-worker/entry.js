@@ -50,7 +50,7 @@ import { withFirebaseEnv, fcmDiagnose, serviceAccount } from "./fcm.js";
 import { handleIop, handleCompat, iopTick, iopPrimary } from "./iopgps.js";
 import { handlePlacesSync, handleNotify, handlePing, trackerTick, pruneOld, decoratePos, telegramHealth, telegramConfig } from "./geo.js";
 import { smartTick, pollingThrottled } from "./smart.js";
-import { handleNotifyTransaction, handleParseReceipt, handleBriefing, handleMaintenance } from "./bukukas.js";
+import { handleNotifyTransaction, handleParseReceipt, handleBriefing, handleMaintenance, handlePresets, handlePresetUse } from "./bukukas.js";
 import { refreshState } from "./iopgps.js";
 import { handleFamilyLocation, handleFamilyLocations, handlePingLocation, handleFamilyState, handleFamilySosAck, handleFamilySos, handleRegisterFcm, familyTick } from "./family.js";
 
@@ -611,6 +611,8 @@ export default {
     if (path === "/api/parse-receipt") return handleParseReceipt(req, env, ctx);              // Modul 4: scan struk / QRIS myBCA
     if (path === "/api/briefing") return handleBriefing(req, env, ctx);                       // Modul 3: banner briefing pagi
     if (path === "/api/vehicle/maintenance") return handleMaintenance(req, env, ctx);         // Modul 1: status & reset servis/BBM
+    if (path === "/api/bukukas/presets") return handlePresets(req, env, ctx);                  // Modul 2: preset transaksi 1-tap (CRUD)
+    if (path === "/api/bukukas/presets/use") return handlePresetUse(req, env, ctx);           // Modul 2: catat pemakaian preset
     if (path === "/api/snap-roads") return handleSnapRoads(req, env, ctx);
     if (path === "/api/places/sync") return handlePlacesSync(req, env, ctx);
     if (path === "/api/notify") return handleNotify(req, env, ctx);
