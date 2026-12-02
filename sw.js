@@ -7,7 +7,7 @@
 // Data transaksi tetap diambil langsung dari Firebase saat online.
 //
 // Setiap rilis: naikkan VERSION di sini DAN APP_VERSION di index.html.
-const VERSION = '4.2.4';
+const VERSION = '4.2.5';
 const CACHE_NAME = 'buku-kas-shell-' + VERSION;
 const APP_SHELL = ['./', './index.html', './bmkg-layers.js', './map-pro.js', './traffic-layer.js', './cctv-public.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
@@ -69,19 +69,21 @@ self.addEventListener('push', (event) => event.waitUntil((async () => {
   try { d = event.data ? event.data.json() : {}; } catch (e) { d = { title: 'Pemberitahuan', body: event.data ? event.data.text() : '' }; }
   const sos = d.kind === 'sos';
   const plock = d.kind === 'parking_lock';          // Kunci Parkir Pintar: motor bergeser saat mesin mati
+  const geo = d.kind === 'geofence', geoLeave = geo && d.sub === 'leave';   // Geofence real-time dari Worker: KELUAR lingkaran = tetap tampil sampai disentuh
   const opts = {
     body: String(d.body || '').slice(0, 300),
     icon: 'icon-192.png',
     badge: sos ? SOS_BADGE : 'icon-192.png',        // lencana segitiga peringatan khusus alarm SOS
     tag: String(d.tag || (sos ? 'sos' : 'info')).slice(0, 80),
     renotify: !String(d.tag || '').startsWith('tx-'),  // SOS baru tetap berbunyi lagi; transaksi (tag tx-<id>) diganti diam-diam, tidak bunyi ganda
-    requireInteraction: sos || plock,                // tidak hilang sendiri sampai disentuh (SOS & Kunci Parkir)
+    requireInteraction: sos || plock || geoLeave,    // tidak hilang sendiri sampai disentuh (SOS, Kunci Parkir, keluar geofence)
     silent: false,
-    vibrate: sos ? SOS_VIBRATE : plock ? [500, 150, 500, 150, 500] : [200, 100, 200],
+    vibrate: sos ? SOS_VIBRATE : plock ? [500, 150, 500, 150, 500] : geoLeave ? [400, 120, 400, 120, 400] : [200, 100, 200],
     timestamp: Number(d.ts) || Date.now(),
     data: { url: String(d.url || './'), kind: d.kind || 'info', alarmId: d.alarmId || null, lat: d.lat, lon: d.lon, test: !!d.test },
     actions: sos ? [{ action: 'OPEN_SOS', title: 'Buka SOS' }, { action: 'ACK_SOS', title: 'Konfirmasi Aman' }]
-      : plock ? [{ action: 'PLOCK_CUTOFF', title: 'Matikan Mesin' }, { action: 'PLOCK_MAP', title: 'Buka Peta' }] : [],
+      : plock ? [{ action: 'PLOCK_CUTOFF', title: 'Matikan Mesin' }, { action: 'PLOCK_MAP', title: 'Buka Peta' }]
+      : geo ? [{ action: 'GEO_MAP', title: 'Buka Peta' }] : [],
   };
   // Dedup tag (A): app sedang terbuka (foreground) & notifikasi non-darurat => jangan tampilkan di bilah status (in-app toast cukup);
   // notifikasi dengan tag yang sama yang sudah tampil diganti, bukan ditumpuk.
@@ -104,6 +106,13 @@ self.addEventListener('notificationclick', (event) => {
       if (app) { app.postMessage({ type: 'sos-ack', payload: { alarmId: d.alarmId } }); return; }
       const u = new URL('./', self.registration.scope); u.searchParams.set('sos', '1'); u.searchParams.set('ack', '1'); if (d.alarmId) u.searchParams.set('alarm_id', d.alarmId);
       return self.clients.openWindow(u.href);
+    }
+    // Geofence (keluar/tiba lingkaran): buka tab Lokasi + arahkan peta ke titik kejadian (BUKAN layar SOS).
+    if (d.kind === 'geofence') {
+      const gu = new URL('./', self.registration.scope); gu.searchParams.set('geo', '1');
+      if (isFinite(d.lat) && d.lat !== null) gu.searchParams.set('lat', d.lat); if (isFinite(d.lon) && d.lon !== null) gu.searchParams.set('lon', d.lon);
+      if (app) { await app.focus(); app.postMessage({ type: 'geo-open', payload: { lat: d.lat, lon: d.lon } }); return; }
+      return self.clients.openWindow(gu.href);
     }
     // Kunci Parkir Pintar: buka kendaraan (PLOCK_CUTOFF / badan notifikasi) atau peta (PLOCK_MAP). Pemutusan mesin TETAP lewat sidik jari/TOTP di aplikasi.
     if (d.kind === 'parking_lock') {

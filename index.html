@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://cdnjs.cloudflare.com https://accounts.google.com 'sha256-x/W/sfDBHIYEMRzY0McGCGw+s6pTxZeSV43wPfC/qu0=' 'sha256-7a0Rn4nneqmhY/eNfZXECWxOTU3WGg2JAI6VHQ2nyOk=' 'sha256-u7Jz9YPiQ9Z6s4s1RCwRvFDhKSHgjy5EGogOjlTUyvs='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://accounts.google.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://server.arcgisonline.com https://cdnjs.cloudflare.com; media-src 'self' blob: data: https: https://*.workers.dev https://jakcctv.jakarta.go.id https://cctv-jsc.balitower.co.id:8011 https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id; connect-src 'self' https://valhalla1.openstreetmap.de https://jakcctv.jakarta.go.id https://cctv-jsc.balitower.co.id:8011 https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id https://*.googleapis.com wss://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://accounts.google.com https://nominatim.openstreetmap.org https://router.project-osrm.org https://overpass-api.de https://overpass.kumi.systems https://overpass.private.coffee https://api.gold-api.com https://open.er-api.com https://api.frankfurter.app https://cdn.jsdelivr.net https://gps-worker.tepangbkj8.workers.dev https://telegram-proxy.tepangbkj8.workers.dev https://logam-mulia-api.iamutaki.workers.dev https://script.google.com https://script.googleusercontent.com https://api.anthropic.com https://api.groq.com https://openrouter.ai https://api.telegram.org https://www.gstatic.com; frame-src https: https://*.firebaseapp.com https://accounts.google.com https://*.windy.com https://jakcctv.jakarta.go.id https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id; worker-src 'self' blob:; object-src 'none'; manifest-src 'self'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://cdnjs.cloudflare.com https://accounts.google.com 'sha256-x/W/sfDBHIYEMRzY0McGCGw+s6pTxZeSV43wPfC/qu0=' 'sha256-7a0Rn4nneqmhY/eNfZXECWxOTU3WGg2JAI6VHQ2nyOk=' 'sha256-xxBH3hHbvz+PoYkTIO0B+g/MCst9AUK0MEEJFtW4uUE='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://accounts.google.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://server.arcgisonline.com https://cdnjs.cloudflare.com; media-src 'self' blob: data: https: https://*.workers.dev https://jakcctv.jakarta.go.id https://cctv-jsc.balitower.co.id:8011 https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id; connect-src 'self' https://valhalla1.openstreetmap.de https://jakcctv.jakarta.go.id https://cctv-jsc.balitower.co.id:8011 https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id https://*.googleapis.com wss://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://accounts.google.com https://nominatim.openstreetmap.org https://router.project-osrm.org https://overpass-api.de https://overpass.kumi.systems https://overpass.private.coffee https://api.gold-api.com https://open.er-api.com https://api.frankfurter.app https://cdn.jsdelivr.net https://gps-worker.tepangbkj8.workers.dev https://telegram-proxy.tepangbkj8.workers.dev https://logam-mulia-api.iamutaki.workers.dev https://script.google.com https://script.googleusercontent.com https://api.anthropic.com https://api.groq.com https://openrouter.ai https://api.telegram.org https://www.gstatic.com; frame-src https: https://*.firebaseapp.com https://accounts.google.com https://*.windy.com https://jakcctv.jakarta.go.id https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id; worker-src 'self' blob:; object-src 'none'; manifest-src 'self'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
 <meta name="referrer" content="no-referrer">
 <script>(function(){var t="light";try{var v=localStorage.getItem("bk_theme");if(v==="dark")t="dark";}catch(e){}var d=document.documentElement;d.setAttribute("data-theme",t);d.style.colorScheme=t;if(t==="dark")d.classList.add("dark");})();</script>
 <script>if(window.top!==window.self){document.documentElement.style.display="none";try{window.top.location=window.self.location;}catch(e){}}</script>
@@ -2530,7 +2530,7 @@ let authTok = '', familyId = null, familyInfo = {}, familyReady = false, listene
 let userProfile = { name:'', email:'', photo:'' };
 const FID_ALPHA = 'abcdefghijklmnopqrstuvwxyz0123456789', B32 = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 // Naikkan APP_VERSION (dan VERSION di sw.js) setiap kali merilis pembaruan.
-const APP_VERSION = '4.2.4';
+const APP_VERSION = '4.2.5';
 let iopMaint = null, iopMaintAt = 0, iopBrief = null, iopBriefAt = 0, iopExtraBusy = false;
 const FUEL_RANGE_KM = 180;   // sama dengan FUEL_ALERT_KM di gps-worker/smart.js
 const MAINT_DEFS = [['oil_engine', 'Oli mesin', 2000, 'oilEngineRemKm'], ['oil_gear', 'Oli gearbox', 4000, 'oilGearRemKm'], ['cvt_brake', 'CVT / kampas rem', 8000, 'cvtBrakeRemKm']];
@@ -4562,6 +4562,7 @@ if('serviceWorker' in navigator){
     if(m.type === 'sos-open'){ try{ setActiveTab('kendaraan'); }catch(err){} iopSosModal(m.payload || {}); }
     if(m.type === 'push-resubscribe'){ iopPushSynced = false; iopPushSync(); }
     if(m.type === 'parking-open'){ iopParkingOpen(m.payload || {}); }
+    if(m.type === 'geo-open'){ geoOpenFromPush(m.payload || {}); }
     if(m.type === 'sos-ack' && m.payload && m.payload.alarmId){ sosUniAckWhenReady(m.payload.alarmId); }
   });
 }
@@ -4624,8 +4625,15 @@ function iopParkingOpen(o){
   };
   setTimeout(go, 600);
 }
+// Ketuk notifikasi geofence (Web Push dari Worker): buka tab Lokasi dan arahkan peta ke titik kejadian.
+function geoOpenFromPush(o){
+  try{ setActiveTab('lokasi'); }catch(e){}
+  const lat = parseFloat(o && o.lat), lon = parseFloat(o && (o.lon !== undefined ? o.lon : o.lng));
+  if(isFinite(lat) && isFinite(lon)) setTimeout(()=>{ try{ if(locMap) locMap.flyTo([lat, lon], 17, { duration:.8 }); }catch(e){} }, 900);
+}
 window.addEventListener('load', ()=>{
   const q = new URLSearchParams(location.search);
+  if(q.get('geo') === '1'){ const g = { lat: parseFloat(q.get('lat')), lon: parseFloat(q.get('lon')) }; try{ history.replaceState(null, '', location.pathname); }catch(e){} setTimeout(()=>geoOpenFromPush(g), 600); return; }
   if(q.get('parking') !== '1') return;
   const o = { engine: q.get('engine') === 'cutoff', map: q.get('map') === '1', lat: parseFloat(q.get('lat')), lon: parseFloat(q.get('lon')) };
   try{ history.replaceState(null, '', location.pathname); }catch(e){}
@@ -5263,8 +5271,8 @@ function attachLokasiListener(){
   }, (err)=>console.warn('Listener lokasi gagal', err));
 
   onSnapshot(query(locPlacesColRef(), orderBy('createdAt','asc')), (snap)=>{
-    locPlaces = snap.docs.map(d=>({ id:d.id, ...d.data(), radius:Number(d.data().radius||200) }));
-    locSyncPlaces();
+    locPlaces = snap.docs.map(d=>({ id:d.id, ...d.data(), radius:Number(d.data().radius||200), active:d.data().active !== false }));
+    locSyncPlaces(false, !!(snap.metadata && snap.metadata.fromCache && !snap.docs.length));   // cache kosong (belum terhubung) jangan menimpa daftar di D1
     renderLokasi();
   }, (err)=>console.warn('Listener tempat gagal', err));
 
@@ -5438,14 +5446,30 @@ async function locQFlush(){
 window.addEventListener('online', ()=>{ locQFlush(); if(locLastPos && locIsSharing()) locWriteState(); });
 setInterval(locQFlush, 60000);
 
-// ----- Sinkron Tempat ke worker (geofence GPS tracker oleh cron) -----
-let locPlSig = '', locPlTimer = null;
-function locSyncPlaces(){
-  const arr = locPlaces.map(p=>({ id:p.id, name:p.name, icon:p.icon || '', lat:p.lat, lng:p.lng, radius:p.radius }));
-  const sig = JSON.stringify(arr); if(sig === locPlSig) return;
+// ----- Sinkron lingkaran geofence ke worker/D1 (v4.2.5) -----
+// Sumber kebenaran evaluasi geofence real-time = tabel places di D1 (bukan localStorage/Firestore di browser). Setiap buat / ubah radius-titik /
+// aktif-nonaktif / hapus langsung dikirim ke POST /api/places/sync (debounce 0,8 dtk), dicoba ulang bila gagal, dan dikirim lagi saat online / tab aktif.
+let locPlSig = '', locPlTimer = null, locPlTry = 0, locPlSync = { ok:false, at:0, err:'', active:0, total:0 }, locPlSkipUntil = 0;
+function locPlPayload(){ return locPlaces.map(p=>({ id:p.id, name:p.name, icon:p.icon || '', lat:p.lat, lng:p.lng, radius:Math.max(30, Math.min(2000, Math.round(p.radius || 200))), active:p.active !== false })); }
+function locSyncPlaces(force, skip){
+  if(skip) return;
+  const arr = locPlPayload(), sig = JSON.stringify(arr);
+  if(!force && sig === locPlSig && locPlSync.ok) return;
   clearTimeout(locPlTimer);
-  locPlTimer = setTimeout(async ()=>{ const r = await wkPost('/api/places/sync', { places:arr }); if(r && r.ok) locPlSig = sig; }, 4000);
+  locPlTimer = setTimeout(async ()=>{
+    const r = await wkPost('/api/places/sync', { places:arr });
+    if(r && r.ok){ locPlSig = sig; locPlTry = 0; locPlSync = { ok:true, at:Date.now(), err:'', active:Number(r.active) || 0, total:Number(r.count) || 0 }; }
+    else{
+      locPlSync = { ok:false, at:Date.now(), err:(GPS_WORKER_URL ? 'belum tersambung ke server' : 'GPS_WORKER_URL kosong'), active:0, total:arr.length };
+      if(GPS_WORKER_URL && ++locPlTry <= 6) setTimeout(()=>locSyncPlaces(true), Math.min(60000, 3000 * Math.pow(2, locPlTry - 1)));
+    }
+    try{ if(activeTab === 'lokasi') renderLokasiPlaces(); }catch(e){}
+  }, force ? 300 : 800);
 }
+window.addEventListener('online', ()=>locSyncPlaces(true));
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && locPlaces.length && !locPlSync.ok) locSyncPlaces(true); });
+// Geofence keluar/tiba dikirim otomatis oleh Worker bila lingkaran sudah ada di D1 dan laporan lokasi kita sampai ke server.
+function locServerGeo(){ return !!(GPS_WORKER_URL && familyReady && locPlSync.ok && !(wkLocFailAt && Date.now() - wkLocFailAt < 180000 && wkLocFailAt > wkLocOkAt)); }
 
 // ----- Riwayat menempel jalan raya (OSRM/TomTom lewat /api/snap-roads; gagal = polyline biasa) -----
 const tdSnapCache = {};
@@ -5583,14 +5607,15 @@ async function locWriteNativeHttp(data){
   }catch(e){ locLastErr = 'tulis native: ' + ((e && e.message) || e); console.warn('locWriteNativeHttp', e); return false; }
 }
 // Web/PWA: laporan ke gps-worker (D1) tiap 15 dtk saat bergerak, 3 menit saat diam. Di aplikasi Android, Foreground Service native yang mengirim.
-let wkLocLast = 0, wkLocLastPos = null;
+let wkLocLast = 0, wkLocLastPos = null, wkLocOkAt = 0, wkLocFailAt = 0;
 function wkLocReport(cur, bat, force){
   if(locNative()) return;
   const now = Date.now(), moving = locMode !== 'diam' || (wkLocLastPos && locDistanceM(wkLocLastPos, cur) > 15);
   if(!force && now - wkLocLast < (moving ? 14000 : 175000)) return;
   wkLocLast = now; wkLocLastPos = { lat:cur.lat, lng:cur.lng };
   wkPost('/api/family/location', { lat:cur.lat, lng:cur.lng, accuracy:Math.round(cur.acc || 0), speedKmh:Math.round(locSpeed*3.6), battery:bat && bat.battery, charging:bat && bat.charging,
-    name:locMyName() || 'Tanpa nama', color:locColorFor(locDeviceId()), src:'web', heartbeat:!moving });
+    name:locMyName() || 'Tanpa nama', color:locColorFor(locDeviceId()), src:'web', heartbeat:!moving })
+    .then(r=>{ if(r && r.ok) wkLocOkAt = Date.now(); else wkLocFailAt = Date.now(); });
 }
 async function locWrite(cur){
   if(!uid || !cur) return;
@@ -5783,11 +5808,12 @@ function locCheckPlaces(cur){
   const set = new Set(inside || []);
   if(inside === null){
     // evaluasi pertama: catat posisi awal saja, tanpa notifikasi
-    locPlaces.forEach(pl=>{ if(locDistanceM(cur, pl) <= pl.radius) set.add(pl.id); });
+    locPlaces.forEach(pl=>{ if(pl.active !== false && locDistanceM(cur, pl) <= pl.radius) set.add(pl.id); });
     locStore('loc_inside', JSON.stringify([...set]));
     return;
   }
   locPlaces.forEach(pl=>{
+    if(pl.active === false){ set.delete(pl.id); return; }
     const d = locDistanceM(cur, pl), was = set.has(pl.id);
     const nowIn = was ? d <= pl.radius * 1.15 + Math.min(cur.acc, 50)*0.3 : d <= pl.radius;
     if(nowIn === was){ locFenceCnt[pl.id] = 0; locFenceAt[pl.id] = 0; return; }
@@ -5818,6 +5844,8 @@ async function locEmit(type, place, extra){
   try{ addDocFast(locEventsColRef(), ev); }catch(e){ console.warn('locEmit', e); }
   // push FCM ke keluarga + Telegram dari server (token bot hanya di Cloudflare)
   let wk = null;
+  // v4.2.5: tiba/keluar lingkaran sudah dikirim REAL-TIME oleh Worker (Telegram + Web Push + FCM) -> klien hanya mencatat ke feed Firestore, tidak mengirim ulang.
+  if((type === 'arrive' || type === 'leave') && locServerGeo()) return;
   const wkType = { arrive:'geo_arrive', leave:'geo_leave', lowbat:'lowbat' }[type];
   if(wkType) wk = await wkPost('/api/notify', { type:wkType, who:ev.who, placeName:ev.placeName, battery:ev.battery, lat:ev.lat, lng:ev.lng, atMs:ev.atMs, noTelegram: locStore('loc_tg') === 'off' });
   if(locStore('loc_tg') !== 'off' && !(wk && wk.telegram)){
@@ -6066,7 +6094,7 @@ async function locSavePlace(){
   try{
     addDocFast(locPlacesColRef(), {
       name, icon: document.getElementById('placeIcon').value,
-      radius: Number(document.getElementById('placeRadius').value) || 200,
+      radius: Math.max(30, Math.min(2000, Number(document.getElementById('placeRadius').value) || 200)), active: true,
       lat: locDraft.lat, lng: locDraft.lng, by: locMyName() || '', createdAt: serverTimestamp()
     });
     document.getElementById('placeName').value = '';
@@ -6197,16 +6225,20 @@ function renderLokasiPlaces(){
     box.innerHTML = '<div class="empty-box">Belum ada tempat. Tambahkan Rumah, Kantor, Sekolah, dll. Kamu akan dapat kabar otomatis saat ada yang tiba atau pergi.</div>';
     return;
   }
-  box.innerHTML = locPlaces.map(pl=>{
-    const here = locAll().filter(m=>locHasPos(m) && locDistanceM(m, pl) <= pl.radius).map(m=>m.name);
-    return `<div class="loc-row"><div class="loc-top">
+  const sy = locPlSync, syTxt = sy.ok ? `☁️ Tersinkron ke server — ${sy.active} dari ${sy.total} lingkaran aktif dipantau 24 jam` : `⚠️ Belum tersinkron ke server (${escapeHtml(sy.err || 'menunggu')}) — mencoba lagi otomatis`;
+  box.innerHTML = `<div class="loc-sub" style="margin:0 0 8px;">${syTxt}</div>` + locPlaces.map(pl=>{
+    const here = locAll().filter(m=>locHasPos(m) && locDistanceM(m, pl) <= pl.radius).map(m=>m.name), off = pl.active === false;
+    return `<div class="loc-row"${off ? ' style="opacity:.62;"' : ''}><div class="loc-top">
       <div class="loc-trip" style="margin:0;border:none;padding:0;background:none;cursor:default;"><div class="ti">${escapeHtml(pl.icon || '📍')}</div></div>
       <div style="min-width:0;flex:1;">
         <div class="loc-name">${escapeHtml(pl.name)}</div>
-        <div class="loc-sub">Radius ${pl.radius} m${here.length ? ' • 👥 di sini: ' + escapeHtml(here.join(', ')) : ''}</div>
+        <div class="loc-sub">Radius ${pl.radius} m${off ? ' • NONAKTIF (tanpa notifikasi)' : ''}${here.length ? ' • 👥 di sini: ' + escapeHtml(here.join(', ')) : ''}</div>
       </div></div>
       <div class="loc-acts">
         <button class="link-btn teal" data-locact="placefocus" data-id="${escapeHtml(pl.id)}">🗺️ Lihat</button>
+        <button class="link-btn teal" data-locact="placetoggle" data-id="${escapeHtml(pl.id)}">${off ? '▶️ Aktifkan' : '⏸ Nonaktifkan'}</button>
+        <button class="link-btn teal" data-locact="placeradius" data-id="${escapeHtml(pl.id)}">📏 Radius</button>
+        <button class="link-btn teal" data-locact="placepos" data-id="${escapeHtml(pl.id)}">📌 Titik di sini</button>
         <button class="link-btn rose" data-locact="placedel" data-id="${escapeHtml(pl.id)}">🗑️ Hapus</button>
       </div></div>`;
   }).join('');
@@ -6447,6 +6479,22 @@ document.getElementById('viewLokasi').addEventListener('click', async (e)=>{
   else if(act === 'placefocus'){
     const pl = locPlaces.find(p=>p.id===id);
     if(pl && locMap){ locMap.flyTo([pl.lat, pl.lng], 17, { duration:.8 }); locScrollToMap(); }
+  }
+  else if(act === 'placetoggle'){
+    const pl = locPlaces.find(p=>p.id===id); if(!pl) return;
+    try{ updateDocFast(doc(locPlacesColRef(), id), { active: pl.active === false }); showToast(pl.active === false ? 'Lingkaran diaktifkan' : 'Lingkaran dinonaktifkan'); }catch(err){ showToast(errorMessage(err), true); }
+  }
+  else if(act === 'placeradius'){
+    const pl = locPlaces.find(p=>p.id===id); if(!pl) return;
+    const v = Math.round(Number(String(prompt('Radius baru untuk "' + pl.name + '" (30–2000 meter):', pl.radius) || '').replace(',', '.')));
+    if(!isFinite(v) || v < 30 || v > 2000){ if(v) showToast('Radius harus 30–2000 meter', true); return; }
+    try{ updateDocFast(doc(locPlacesColRef(), id), { radius: v }); locStore('loc_inside', null); showToast('Radius diubah ke ' + v + ' m'); }catch(err){ showToast(errorMessage(err), true); }
+  }
+  else if(act === 'placepos'){
+    const pl = locPlaces.find(p=>p.id===id); if(!pl) return;
+    if(!locLastPos){ showToast('Posisimu belum terbaca. Aktifkan "Bagikan lokasi saya" dulu.', true); return; }
+    if(!confirm('Pindahkan titik pusat "' + pl.name + '" ke posisimu sekarang?')) return;
+    try{ updateDocFast(doc(locPlacesColRef(), id), { lat: locLastPos.lat, lng: locLastPos.lng }); locStore('loc_inside', null); showToast('Titik pusat dipindahkan'); }catch(err){ showToast(errorMessage(err), true); }
   }
   else if(act === 'placedel'){
     if(!confirm('Hapus tempat ini?')) return;
@@ -9115,7 +9163,8 @@ function locUpdateMap(){
   // tempat
   locLayerPlaces.clearLayers();
   locPlaces.forEach(pl=>{
-    L.circle([pl.lat, pl.lng], { radius:pl.radius, color:'#14B8A6', weight:1.5, fillColor:'#14B8A6', fillOpacity:.12 }).addTo(locLayerPlaces);
+    const off = pl.active === false;
+    L.circle([pl.lat, pl.lng], { radius:pl.radius, color: off ? '#94A3B8' : '#14B8A6', weight:1.5, dashArray: off ? '6 6' : null, fillColor: off ? '#94A3B8' : '#14B8A6', fillOpacity: off ? .05 : .12 }).addTo(locLayerPlaces);
     L.marker([pl.lat, pl.lng], { icon:L.divIcon({ className:'', iconSize:[26,26], iconAnchor:[13,13], html:`<div class="loc-place-pin">${escapeHtml(pl.icon || '📍')}</div>` }) })
       .addTo(locLayerPlaces).bindTooltip(escapeHtml(pl.name || ''), { direction:'top', offset:[0,-12] });
   });
