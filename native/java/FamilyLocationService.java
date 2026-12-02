@@ -15,6 +15,10 @@ import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -72,6 +76,9 @@ public class FamilyLocationService extends Service implements LocationListener {
     private LocationManager lm;                    // cadangan bila Google Play Services tidak ada
     private boolean useLm = false;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService qex = Executors.newSingleThreadExecutor();      // khusus mengosongkan antrean koordinat offline (jeda antar-kirim tidak menahan io)
+    private final java.util.concurrent.atomic.AtomicBoolean flushing = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private ConnectivityManager.NetworkCallback netCb;
     private final Handler mh = new Handler(Looper.getMainLooper());
     private volatile long lastWrite = 0;
     private String idToken = ""; private long idExp = 0;
@@ -92,6 +99,8 @@ public class FamilyLocationService extends Service implements LocationListener {
         if (!reqStarted) startUpdates(reqMoving);
         mh.removeCallbacks(idleTick); mh.postDelayed(idleTick, 60_000);
         scheduleWatchdog(this, HEARTBEAT_MS);
+        registerNet();
+        if (Store.locQSize(this) > 0) kickFlush(3_000);                      // proses hidup lagi dengan antrean tersisa
 
         if (ACTION_FUSED.equals(act) && intent != null && LocationResult.hasResult(intent)) {
             LocationResult r = LocationResult.extractResult(intent);
@@ -116,7 +125,8 @@ public class FamilyLocationService extends Service implements LocationListener {
         try { stopUpdates(); } catch (Exception ignored) {}
         if (tpts != null) endTrip();
         mh.removeCallbacksAndMessages(null);
-        io.shutdown();
+        unregisterNet();
+        io.shutdown(); qex.shutdownNow();
         if (Store.on(this)) scheduleWatchdog(this, 3_000);      // dimatikan sistem, bukan oleh pengguna -> hidupkan lagi
         super.onDestroy();
     }
@@ -278,7 +288,7 @@ public class FamilyLocationService extends Service implements LocationListener {
     }
 
     // ====================== heartbeat (3 menit saat diam) & Minta update ======================
-    private final Runnable idleTick = new Runnable() { @Override public void run() { try { heartbeat(false); } catch (Exception ignored) {} try { io.execute(() -> sosWatch()); } catch (Exception ignored) {} mh.postDelayed(this, 60_000); } };
+    private final Runnable idleTick = new Runnable() { @Override public void run() { try { heartbeat(false); } catch (Exception ignored) {} try { io.execute(() -> sosWatch()); } catch (Exception ignored) {} try { if (Store.locQSize(FamilyLocationService.this) > 0) kickFlush(0); } catch (Exception ignored) {} mh.postDelayed(this, 60_000); } };
 
     /** Heartbeat (diam, tiap 3 menit): ambil lokasi SEGAR (daya seimbang), kirim ke Worker; Firestore hanya bila JS mati. Tidak mereset stationarySince. */
     private void heartbeat(boolean force) {
@@ -324,18 +334,22 @@ public class FamilyLocationService extends Service implements LocationListener {
         SharedPreferences p = Store.prefs(this);
         String wurl = p.getString("workerUrl", ""), fid = p.getString("fid", "");
         if (wurl.isEmpty() || fid.isEmpty() || !wurl.startsWith("https://")) return;
+        Intent bi = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int lvl = bi != null ? bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) : -1, sc = bi != null ? bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100) : 100;
+        int bat = lvl >= 0 && sc > 0 ? Math.round(lvl * 100f / sc) : -1, st = bi != null ? bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1) : -1;
+        boolean charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL;
+        // Offline, atau masih ada antrean lama: titik ini MASUK ANTREAN (urutan kronologis dijaga; antrean dikirim lebih dulu agar posisi lama tidak menimpa yang baru).
+        boolean online = isOnline();
+        if (!online || Store.locQSize(this) > 0) {
+            enqueueLoc(l, idle, bat, charging);
+            if (online) kickFlush(0);
+            return;
+        }
         android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
         android.os.PowerManager.WakeLock wl = pm == null ? null : pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "bukukas:wkpost");
         if (wl != null) wl.acquire(20_000);
         try {
-            Intent bi = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-            int lvl = bi != null ? bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) : -1, sc = bi != null ? bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100) : 100;
-            int bat = lvl >= 0 && sc > 0 ? Math.round(lvl * 100f / sc) : -1, st = bi != null ? bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1) : -1;
-            boolean charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL;
-            JSONObject b = new JSONObject().put("lat", l.getLatitude()).put("lng", l.getLongitude()).put("accuracy", Math.round(l.getAccuracy()))
-                .put("speedKmh", idle ? 0 : (l.hasSpeed() ? Math.round(l.getSpeed() * 3.6) : 0)).put("heartbeat", idle).put("charging", charging)
-                .put("name", p.getString("name", "Anggota")).put("color", p.getString("color", "#6D4AFF")).put("src", "native").put("clientAt", System.currentTimeMillis());
-            if (bat >= 0) b.put("battery", bat);
+            JSONObject b = locBody(p, l.getLatitude(), l.getLongitude(), Math.round(l.getAccuracy()), idle ? 0 : (l.hasSpeed() ? Math.round(l.getSpeed() * 3.6) : 0), idle, charging, bat, System.currentTimeMillis(), false);
             String url = wurl.replaceAll("/+$", "") + "/api/family/location";
             for (int attempt = 0; attempt < 2; attempt++) {
                 String tok = token(p);
@@ -344,9 +358,121 @@ public class FamilyLocationService extends Service implements LocationListener {
                 p.edit().putInt("wkCode", r.first).putLong("wkAt", System.currentTimeMillis()).apply();      // diagnosis: kode HTTP terakhir
                 if (r.first == 401 || r.first == 403) { idExp = 0; p.edit().putLong("bridgeExp", 0).apply(); continue; }   // token kedaluwarsa: segarkan lalu ulangi 1x
                 if (r.first == 429) wkBackoff = System.currentTimeMillis() + 60_000;
+                if (r.first >= 500 || r.first == 408) { enqueueLoc(l, idle, bat, charging); kickFlush(30_000); }      // server/jaringan bermasalah: simpan, kirim ulang nanti
                 return;
             }
+        } catch (java.io.IOException e) {
+            enqueueLoc(l, idle, bat, charging);                                                                 // putus di tengah jalan (UnknownHost/Timeout/dsb.)
         } finally { if (wl != null && wl.isHeld()) wl.release(); }
+    }
+
+    // ====================== Antrean koordinat offline: simpan -> kirim ulang berurutan saat jaringan pulih ======================
+    private static final int FLUSH_BATCH = 10;                  // titik per putaran
+    private static final long FLUSH_GAP_MS = 6_000;             // jeda antar-titik (Worker membatasi 12 permintaan/menit per akun)
+
+    private JSONObject locBody(SharedPreferences p, double lat, double lng, long acc, long kmh, boolean heartbeat, boolean charging, int bat, long at, boolean queued) throws Exception {
+        JSONObject b = new JSONObject().put("lat", lat).put("lng", lng).put("accuracy", acc).put("speedKmh", kmh).put("heartbeat", heartbeat).put("charging", charging)
+            .put("name", p.getString("name", "Anggota")).put("color", p.getString("color", "#6D4AFF")).put("src", "native").put("clientAt", at);
+        if (bat >= 0) b.put("battery", bat);
+        if (queued) b.put("queued", true);                      // titik lama yang dikirim ulang (clientAt = waktu titik dicatat)
+        return b;
+    }
+
+    private void enqueueLoc(Location l, boolean idle, int bat, boolean charging) {
+        if (l == null) return;
+        Store.locQPush(this, l.getLatitude(), l.getLongitude(), Math.round(l.getAccuracy()), idle ? 0 : (l.hasSpeed() ? (int) Math.round(l.getSpeed() * 3.6) : 0), bat, charging, idle, System.currentTimeMillis());
+    }
+
+    /** Ada koneksi internet yang tervalidasi? Bila status jaringan tidak bisa dibaca, anggap online (biar percobaan kirim yang memutuskan). */
+    private boolean isOnline() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            Network n = cm.getActiveNetwork();
+            if (n == null) return false;
+            NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+            return nc != null && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        } catch (Exception e) { return true; }
+    }
+
+    private final Runnable flushRun = new Runnable() { @Override public void run() { try { qex.execute(() -> flushLocQueue()); } catch (Exception ignored) {} } };
+    /** Jadwalkan pengosongan antrean (debounce; aman dipanggil dari thread mana pun). */
+    private void kickFlush(long delayMs) {
+        if (Store.locQSize(this) == 0) return;
+        mh.removeCallbacks(flushRun); mh.postDelayed(flushRun, Math.max(0, delayMs));
+    }
+
+    private void registerNet() {
+        if (netCb != null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            netCb = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network n) { kickFlush(2_000); }
+                @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities nc) { if (nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) kickFlush(1_500); }
+            };
+            cm.registerNetworkCallback(new NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), netCb);
+        } catch (Exception e) { netCb = null; }
+    }
+    private void unregisterNet() {
+        try { ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE); if (cm != null && netCb != null) cm.unregisterNetworkCallback(netCb); } catch (Exception ignored) {}
+        netCb = null;
+    }
+
+    /** Jalan di qex. Kirim sampai FLUSH_BATCH titik tertua (kronologis); titik baru dihapus dari antrean HANYA setelah server menerima. Sisa dijadwalkan lagi. */
+    private void flushLocQueue() {
+        if (!flushing.compareAndSet(false, true)) return;
+        android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+        android.os.PowerManager.WakeLock wl = pm == null ? null : pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "bukukas:locq");
+        if (wl != null) wl.acquire(FLUSH_BATCH * (FLUSH_GAP_MS + 16_000) + 10_000);
+        long retryIn = 0;
+        try {
+            SharedPreferences p = Store.prefs(this);
+            String wurl = p.getString("workerUrl", ""), fid = p.getString("fid", "");
+            if (wurl.isEmpty() || fid.isEmpty() || !wurl.startsWith("https://") || !Store.on(this)) return;
+            String url = wurl.replaceAll("/+$", "") + "/api/family/location";
+            int sent = 0;
+            while (sent < FLUSH_BATCH) {
+                long now = System.currentTimeMillis();
+                if (now < wkBackoff) { retryIn = wkBackoff - now + 1_000; break; }                 // sedang dibatasi (429)
+                if (!isOnline()) break;                                                              // jaringan hilang lagi: callback jaringan memicu ulang
+                JSONArray one = Store.locQPeek(this, 1);
+                if (one.length() == 0) break;
+                JSONObject it = one.getJSONObject(0);
+                int res = sendQueuedPoint(p, url, fid, it);                                          // 0 = diterima/ditolak permanen (hapus), 1 = coba lagi nanti
+                if (res != 0) { retryIn = 30_000; break; }
+                Store.locQDrop(this, 1); sent++;
+                if (Store.locQSize(this) > 0 && sent < FLUSH_BATCH) Thread.sleep(FLUSH_GAP_MS);
+            }
+            if (retryIn == 0 && Store.locQSize(this) > 0 && isOnline()) retryIn = sent > 0 ? 5_000 : 30_000;   // masih ada sisa: putaran berikut
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+        } finally {
+            if (wl != null && wl.isHeld()) wl.release();
+            flushing.set(false);
+            if (retryIn > 0) kickFlush(retryIn);
+        }
+    }
+
+    private int sendQueuedPoint(SharedPreferences p, String url, String fid, JSONObject it) {
+        try {
+            double qla = it.optDouble("la", Double.NaN), qln = it.optDouble("ln", Double.NaN);
+            if (Double.isNaN(qla) || Double.isNaN(qln)) return 0;                                    // titik rusak: buang, jangan macetkan antrean
+            JSONObject b = locBody(p, qla, qln, it.optLong("a", 0), it.optLong("s", 0), it.optBoolean("i", false), it.optBoolean("c", false), it.optInt("b", -1), it.optLong("t", System.currentTimeMillis()), true);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                String tok = token(p);
+                if (tok == null) return 1;
+                Pair r = post(url, b.toString(), "Bearer " + tok, "application/json", fid);
+                p.edit().putInt("wkCode", r.first).putLong("wkAt", System.currentTimeMillis()).apply();
+                if (r.first >= 200 && r.first < 300) return 0;
+                if (r.first == 401 || r.first == 403) { idExp = 0; p.edit().putLong("bridgeExp", 0).apply(); continue; }
+                if (r.first == 429) { wkBackoff = System.currentTimeMillis() + 60_000; return 1; }
+                if (r.first == 400 || r.first == 413) return 0;                                      // koordinat/ukuran ditolak permanen: buang, jangan macetkan antrean
+                return 1;                                                                            // 5xx / 408 / lainnya: coba lagi nanti
+            }
+            return 1;
+        } catch (Exception e) { return 1; }                                                          // IOException & sejenisnya: tetap di antrean
     }
 
     /** Silent push "Minta update": ambil titik segar berprioritas tinggi, lalu tulis seketika (abaikan JS hidup). */
