@@ -711,7 +711,8 @@ public class FamilyLocationService extends Service implements LocationListener {
                 if (c[1] >= 2 && now - fenceSince.get(id) >= FENCE_CONFIRM_MS) {          // anti-jitter: 2 ping & >=60 dtk
                     fenceCand.remove(id); fenceSince.remove(id);
                     if (nowIn) inside.add(id); else inside.remove(id);
-                    notifyWorker(nowIn ? "geo_arrive" : "geo_leave", o.getString("name"), l, -1);
+                    // v4.2.5: keluar/tiba lingkaran kini dievaluasi & dikirim REAL-TIME oleh Worker dari laporan /api/family/location (Telegram + Web Push + FCM),
+                    // jadi service ini TIDAK lagi memanggil /api/notify untuk geofence (mencegah pesan ganda). Status inside lokal tetap dijaga.
                 }
             }
             p.edit().putString("fenceIn", android.text.TextUtils.join(",", inside)).apply();
