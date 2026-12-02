@@ -397,6 +397,21 @@
         out.sort(function (x, y) { return sevRank(y.a) - sevRank(x.a); });
         return out;
       },
+      // cuaca ringkas di titik tujuan (slot prakiraan terdekat dengan etaMs bila diberikan) + peringatan dini yang mengenai titik itu
+      destinationWeather: async function (lat, lon, etaMs) {
+        var j = await api_.weatherAt(lat, lon);
+        var slots = [j.current].concat(j.next || []).filter(Boolean), best = slots[0], bd = Infinity;
+        if (!best) throw new Error('Prakiraan kosong');
+        if (etaMs) slots.forEach(function (x) { if (x.utc != null) { var dd = Math.abs(x.utc - etaMs); if (dd < bd) { bd = dd; best = x; } } });
+        var al = []; try { al = api_.alertsAlong([{ lat: lat, lng: lon }]) || []; } catch (e) {}
+        var place = j.place || {}, desc = best.desc || '';
+        return {
+          place: place, name: [place.kecamatan || place.desa, place.kotkab].filter(Boolean).join(', '),
+          desc: desc, emoji: wxEmoji(desc), temp: best.temp != null ? best.temp : null, humidity: best.humidity != null ? best.humidity : null,
+          utc: best.utc != null ? best.utc : null, rain: /hujan|petir/i.test(desc),
+          alert: al.length ? String(al[0].a.event || al[0].a.headline || 'cuaca ekstrem') : ''
+        };
+      },
       wxEmoji: wxEmoji,
       openPanel: function () { S.open = true; S.menu = false; sync(); loadWeather(false); },
       closePanel: function () { S.open = false; S.menu = false; sync(); },
@@ -421,6 +436,7 @@
     wxEmoji: function (d) { d = String(d || '').toLowerCase(); return /petir/.test(d) ? '⛈️' : /hujan/.test(d) ? '🌧️' : /kabut|asap/.test(d) ? '🌫️' : /cerah berawan/.test(d) ? '⛅' : /berawan/.test(d) ? '☁️' : /cerah/.test(d) ? '☀️' : '🌤️'; },
     redraw: function (m) { if (m && m._bmkg) m._bmkg.redraw(); },
     alertsAlong: function (m, pts) { return m && m._bmkg ? m._bmkg.alertsAlong(pts) : []; },
+    destinationWeather: function (m, lat, lon, etaMs) { return m && m._bmkg ? m._bmkg.destinationWeather(lat, lon, etaMs) : Promise.reject(new Error('BMKG belum aktif')); },
     detach: function (m) { if (m && m._bmkg) m._bmkg.detach(); },
     _test: { distToPolygon: distToPolygon }
   };

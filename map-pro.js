@@ -8,6 +8,9 @@
  *       extras : [{ icon, title, fn(inst) }] tombol tambahan
  *       onChange(isFull) : dipanggil saat masuk / keluar layar penuh
  *   MapPro.open(map) / MapPro.close(map) / MapPro.isFull(map)
+ *   MapPro.routePreview(map, { pts:[{lat,lng}], dest:{lat,lng,name}, dur, total })  /  MapPro.clearRoutePreview(map)
+ *       Kartu ringkas di peta: 2-3 CCTV ATCS aktif terdekat di sepanjang rute (klik = putar stream) + prakiraan BMKG di titik tujuan.
+ *       Otomatis dipanggil saat window menerima event 'nav:route' (detail = { map, pts, dest, dur, total }).
  *
  * Cara kerja: elemen host dipindahkan sementara ke <body> (supaya tidak terpengaruh
  * transform/overflow induknya), lalu dikembalikan persis ke tempat semula saat keluar.
@@ -37,6 +40,21 @@
     '.mp-close{left:8px;top:calc(8px + env(safe-area-inset-top,0px));width:46px;height:46px;border-radius:50%;background:#fff;color:#111827;font-size:20px;font-weight:700;box-shadow:0 3px 12px rgba(0,0,0,.35)}' +
     '.mp-sos{left:8px;top:calc(62px + env(safe-area-inset-top,0px));width:46px;height:46px;border-radius:50%;background:#D90429;color:#fff;font-size:13px;font-weight:800;letter-spacing:.4px;box-shadow:0 3px 12px rgba(217,4,41,.55);border:2px solid #fff}' +
     '.mp-me-dot{width:16px;height:16px;border-radius:50%;background:#2E8BFF;border:3px solid #fff;box-shadow:0 0 0 7px rgba(46,139,255,.25),0 2px 8px rgba(0,0,0,.4)}' +
+    '.mp-rp{position:absolute;left:8px;right:8px;bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:1150;max-width:420px;margin:0 auto;background:#fff;color:#111827;border-radius:14px;box-shadow:0 4px 16px rgba(0,0,0,.3);font:13px/1.35 system-ui,-apple-system,sans-serif;overflow:hidden}' +
+    '.mp-rp.mp-rp-min .mp-rp-body{display:none}' +
+    '.mp-rp-hd{display:flex;align-items:center;gap:8px;padding:6px 6px 6px 12px;min-height:44px}' +
+    '.mp-rp-hd b{flex:1;font-size:13px}' +
+    '.mp-rp-btn{border:0;background:transparent;color:inherit;font:inherit;min-width:44px;min-height:44px;cursor:pointer;border-radius:10px;-webkit-tap-highlight-color:transparent}' +
+    '.mp-rp-wx{display:flex;gap:8px;align-items:center;padding:6px 12px 8px;border-top:1px solid rgba(128,128,128,.25)}' +
+    '.mp-rp-wx .e{font-size:24px;line-height:1}' +
+    '.mp-rp-wx.rain{background:#DBEAFE;color:#1E3A8A}' +
+    '.mp-rp-wx.warn{background:#FEF3C7;color:#78350F}' +
+    '.mp-rp-row{display:flex;align-items:center;gap:8px;width:100%;text-align:left;border:0;border-top:1px solid rgba(128,128,128,.25);background:transparent;color:inherit;font:inherit;padding:6px 12px;min-height:44px;cursor:pointer;-webkit-tap-highlight-color:transparent}' +
+    '.mp-rp-row small,.mp-rp-wx small{display:block;opacity:.7;font-size:11.5px}' +
+    '.mp-rp-row .t{flex:1;min-width:0}.mp-rp-row .t span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+    '.mp-rp-play{max-height:240px;overflow:hidden;background:#000}' +
+    '.mp-rp-muted{padding:8px 12px;opacity:.7;font-size:12px;border-top:1px solid rgba(128,128,128,.25)}' +
+    '@media (prefers-color-scheme:dark){.mp-rp{background:#1f2937;color:#f3f4f6}.mp-rp-wx.rain{background:#1E3A8A;color:#DBEAFE}.mp-rp-wx.warn{background:#78350F;color:#FEF3C7}}' +
     '@media (prefers-color-scheme:dark){.mp-ctl a.mp-fs,.mp-ctl a.mp-me{background:#1f2937;color:#f3f4f6}}';
 
   function injectCss() {
@@ -141,8 +159,118 @@
     return inst;
   }
 
+
+  /* ---------- pratinjau rute: CCTV ATCS sepanjang jalur + cuaca tujuan ---------- */
+  function withTimeout(p, ms) { return Promise.race([p, new Promise(function (_, rej) { setTimeout(function () { rej(new Error('waktu habis')); }, ms); })]); }
+  function mk(tag, cls, txt) { var n = document.createElement(tag); if (cls) n.className = cls; if (txt != null) n.textContent = txt; return n; }
+  function fmtKm(m) { return (m / 1000).toFixed(1).replace('.', ','); }
+  function sampleRoute(pts, maxN) {                 // <= maxN titik, awal & akhir dipertahankan (pencarian CCTV tetap ringan)
+    if (!pts || pts.length <= maxN) return pts || [];
+    var step = (pts.length - 1) / (maxN - 1), out = [];
+    for (var i = 0; i < maxN - 1; i++) out.push(pts[Math.round(i * step)]);
+    out.push(pts[pts.length - 1]); return out;
+  }
+  function closeRp(inst) {
+    var rp = inst.rp; if (!rp) return;
+    if (rp.player) { try { rp.player.destroy(); } catch (e) {} }
+    if (rp.el && rp.el.parentNode) rp.el.parentNode.removeChild(rp.el);
+    inst.rp = null;
+  }
+  function rpState(map) { return map && (map._mp || (map._mpl = map._mpl || { host: map.getContainer() })); }
+  function clearRoutePreview(map) { var inst = rpState(map); if (inst) { inst.rpTok = (inst.rpTok || 0) + 1; inst.rpSig = null; closeRp(inst); } }
+
+  function routePreview(map, o) {
+    o = o || {};
+    var inst = rpState(map);
+    var pts = (o.pts || []).filter(function (p) { return p && isFinite(p.lat) && isFinite(p.lng); });
+    if (!inst || pts.length < 2) return Promise.resolve(null);
+    var last = pts[pts.length - 1], dest = o.dest && isFinite(o.dest.lat) && isFinite(o.dest.lng) ? o.dest : { lat: last.lat, lng: last.lng, name: '' };
+    var sig = pts.length + ':' + pts[0].lat.toFixed(4) + ',' + pts[0].lng.toFixed(4) + '>' + last.lat.toFixed(4) + ',' + last.lng.toFixed(4);
+    if (inst.rpSig === sig && Date.now() - (inst.rpAt || 0) < 600000) return Promise.resolve(null);   // rute sama: jangan bangun ulang (nvShow dipanggil berkali-kali); cuaca disegarkan tiap 10 menit
+    var tok = inst.rpTok = (inst.rpTok || 0) + 1;
+    inst.rpSig = sig; inst.rpAt = Date.now(); closeRp(inst);
+    injectCss();
+
+    var host = o.container || inst.host || map.getContainer();
+    var el = mk('div', 'mp-rp'); el.setAttribute('role', 'region'); el.setAttribute('aria-label', 'Pratinjau rute: CCTV dan cuaca tujuan');
+    var hd = mk('div', 'mp-rp-hd'), title = mk('b', null, 'Pratinjau rute'), tog = mk('button', 'mp-rp-btn', '▾'), x = mk('button', 'mp-rp-btn', '✕');
+    tog.type = x.type = 'button'; tog.setAttribute('aria-label', 'Ciutkan / buka pratinjau'); x.setAttribute('aria-label', 'Tutup pratinjau rute');
+    hd.appendChild(title); hd.appendChild(tog); hd.appendChild(x);
+    var body = mk('div', 'mp-rp-body'), wx = mk('div', 'mp-rp-wx'), list = mk('div'), play = mk('div', 'mp-rp-play'); play.style.display = 'none';
+    wx.appendChild(mk('span', 'e', '⏳')); var wxt = mk('div'); wxt.appendChild(mk('span', null, 'Memuat cuaca tujuan…')); wx.appendChild(wxt);
+    list.appendChild(mk('div', 'mp-rp-muted', 'Mencari CCTV ATCS di sepanjang rute…'));
+    body.appendChild(wx); body.appendChild(play); body.appendChild(list);
+    el.appendChild(hd); el.appendChild(body);
+    ['click', 'dblclick', 'mousedown', 'touchstart', 'wheel'].forEach(function (ev) { L.DomEvent.on(el, ev, L.DomEvent.stopPropagation); });
+    tog.addEventListener('click', function () { var m = el.classList.toggle('mp-rp-min'); tog.textContent = m ? '▸' : '▾'; if (m && inst.rp && inst.rp.player) { try { inst.rp.player.destroy(); } catch (e) {} inst.rp.player = null; play.style.display = 'none'; } });
+    x.addEventListener('click', function () { clearRoutePreview(map); inst.rpSig = sig; });   // tutup sampai rute berubah
+    host.appendChild(el);
+    inst.rp = { el: el, player: null };
+
+    function stale() { return tok !== inst.rpTok; }
+    var etaMs = o.dur ? Date.now() + o.dur * 1000 : 0;
+
+    // cuaca di titik tujuan
+    var pw = (global.BmkgLayers && global.BmkgLayers.destinationWeather)
+      ? withTimeout(global.BmkgLayers.destinationWeather(map, dest.lat, dest.lng, etaMs), 15000)
+      : Promise.reject(new Error('BMKG belum aktif'));
+    pw.then(function (w) {
+      if (stale()) return;
+      wx.className = 'mp-rp-wx' + (w.alert ? ' warn' : w.rain ? ' rain' : '');
+      wx.textContent = ''; wx.appendChild(mk('span', 'e', w.alert ? '⚠️' : w.emoji));
+      var t = mk('div'), nm = dest.name ? String(dest.name).split(',')[0] : (w.name || 'Tujuan');
+      var b = mk('b', null, 'Cuaca di ' + nm + ': ' + (w.desc || '—') + (w.temp != null ? ', ' + Math.round(w.temp) + '°C' : ''));
+      t.appendChild(b);
+      var sm = mk('small', null, w.alert ? 'Peringatan dini BMKG: ' + w.alert : (w.rain ? 'Siapkan jas hujan & kurangi kecepatan. ' : '') + 'Prakiraan BMKG saat perkiraan tiba' + (w.humidity != null ? ' • lembap ' + Math.round(w.humidity) + '%' : ''));
+      t.appendChild(sm); wx.appendChild(t);
+      if (w.utc != null) { try { var hh = new Date(w.utc).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' }).replace('.', ':'); sm.textContent += ' (' + hh + ' WIB)'; } catch (e) {} }
+    }, function () {
+      if (stale()) return;
+      wx.textContent = ''; wx.appendChild(mk('span', 'e', '🌡️')); var t = mk('div'); t.appendChild(mk('span', null, 'Prakiraan cuaca tujuan belum bisa dimuat (server BMKG lambat / belum aktif).')); wx.appendChild(t);
+    });
+
+    // CCTV ATCS aktif terdekat di jalur
+    var pc = (global.CctvPublic && global.CctvPublic.routePreview)
+      ? withTimeout(global.CctvPublic.routePreview(sampleRoute(pts, 400), { offM: 200, limit: 3 }), 12000)
+      : Promise.reject(new Error('CCTV belum dimuat'));
+    return pc.then(function (r) {
+      if (stale()) return r;
+      list.textContent = '';
+      var cams = (r && r.cams) || [];
+      title.textContent = 'Pratinjau rute' + (r && r.total ? ' • ' + fmtKm(r.total) + ' km' : '') + (cams.length ? ' • ' + cams.length + ' CCTV' : '');
+      if (!cams.length) { list.appendChild(mk('div', 'mp-rp-muted', 'Tidak ada CCTV ATCS aktif yang tercatat di sepanjang rute ini.')); return r; }
+      cams.forEach(function (it) {
+        var row = mk('button', 'mp-rp-row'); row.type = 'button';
+        row.appendChild(mk('span', null, '🔴'));
+        var t = mk('div', 't'); t.appendChild(mk('span', null, it.cam.title || 'CCTV'));
+        t.appendChild(mk('small', null, 'km ' + fmtKm(it.alongM) + ' dari awal • ±' + Math.round(it.off) + ' m dari jalur' + (it.cam.provider ? ' • ' + it.cam.provider : '')));
+        row.appendChild(t); row.appendChild(mk('span', null, '▶'));
+        row.addEventListener('click', function () {
+          if (stale() || !global.CctvPublic || !global.CctvPublic.mount) return;
+          if (inst.rp && inst.rp.player) { try { inst.rp.player.destroy(); } catch (e) {} inst.rp.player = null; }
+          play.textContent = ''; play.style.display = 'block';
+          try { inst.rp.player = global.CctvPublic.mount(it.cam, play); } catch (e) { play.style.display = 'none'; toast('CCTV tidak bisa dibuka'); return; }
+          try { map.panTo([it.cam.lat, it.cam.lng], { animate: true }); } catch (e) {}
+        });
+        list.appendChild(row);
+      });
+      return r;
+    }, function () {
+      if (stale()) return null;
+      list.textContent = ''; list.appendChild(mk('div', 'mp-rp-muted', 'Daftar CCTV rute belum bisa dimuat. Coba hitung rute lagi.')); return null;
+    });
+  }
+
+  // Dengarkan event 'nav:route' (dikirim saat rute baru dihitung) -> kartu pratinjau dibuat otomatis.
+  window.addEventListener('nav:route', function (e) {
+    var d = e && e.detail; if (!d || !d.map) return;
+    try { routePreview(d.map, d); } catch (err) { console.warn('[map-pro] routePreview', err); }
+  });
+
   global.MapPro = {
     enhance: enhance,
+    routePreview: routePreview,
+    clearRoutePreview: clearRoutePreview,
     open: function (m) { if (m && m._mp) enter(m._mp); },
     close: function (m) { if (m && m._mp) doExit(m._mp, false); },
     isFull: function (m) { return !!(m && m._mp && m._mp.full); }

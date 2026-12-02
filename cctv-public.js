@@ -621,8 +621,41 @@
     });
   }
 
+  // ATCS aktif = kamera lalu lintas pemerintah/pengelola jalan yang statusnya tidak offline & punya sumber yang bisa diputar.
+  // Windy (webcam wisata), kamera luar negeri (London/Singapura) dan titik yang hanya berupa tautan portal dibuang.
+  var NON_ATCS_RE = /london|tfl|singap/i;
+  function isAtcsActive(c) {
+    if (!c || c.status === 'offline' || typeof c.lat !== 'number' || typeof c.lng !== 'number') return false;
+    if (c.sourceType === 'windy' || c.sourceType === 'portal') return false;
+    if (!(c.streamUrl || c.embedUrl || c.playerUrl || (c.streamUrls && c.streamUrls.length))) return false;
+    return !NON_ATCS_RE.test(String(c.provider || '') + ' ' + String(c.region || ''));
+  }
+  // Pratinjau rute: pilih 2-3 CCTV ATCS aktif yang paling dekat dengan garis rute dan saling berjauhan (minGapM) agar mewakili jalur.
+  //   opts: { offM = 200 (jarak maks dari jalur), limit = 3, minGapM = 1200 }
+  //   hasil: { cams: [{ cam, off, alongM }] (urut dari awal rute), total (m), candidates }
+  function routePreview(pts, opts) {
+    opts = opts || {};
+    var offM = opts.offM || 200, limit = opts.limit || 3, gap = opts.minGapM == null ? 1200 : opts.minGapM;
+    return alongRoute(pts, offM, 0).then(function (list) {
+      var cum = [0], i;
+      for (i = 1; i < (pts ? pts.length : 0); i++) cum[i] = cum[i - 1] + distM(pts[i - 1].lat, pts[i - 1].lng, pts[i].lat, pts[i].lng);
+      var total = cum.length ? cum[cum.length - 1] : 0;
+      var c = list.filter(function (x) { return isAtcsActive(x.cam); }).map(function (x) {
+        var c0 = cum[x.idx], c1 = cum[x.idx + 1] != null ? cum[x.idx + 1] : c0;
+        return { cam: x.cam, off: x.off, alongM: c0 + x.t * (c1 - c0) };
+      });
+      c.sort(function (a, b) { return ((a.cam.approx ? 1 : 0) - (b.cam.approx ? 1 : 0)) || (a.off - b.off); });   // koordinat resmi & paling dekat jalur lebih dulu
+      var picked = [];
+      [gap, gap / 3, 0].forEach(function (g) {                                                                     // longgarkan jarak antar-kamera bila kandidat kurang
+        c.forEach(function (x) { if (picked.length < limit && picked.indexOf(x) < 0 && picked.every(function (p) { return Math.abs(p.alongM - x.alongM) >= g; })) picked.push(x); });
+      });
+      picked.sort(function (a, b) { return a.alongM - b.alongM; });
+      return { cams: picked, total: total, candidates: c.length };
+    });
+  }
+
   global.CctvPublic = {
-    nearby: nearby, alongRoute: alongRoute, distM: distM,
+    nearby: nearby, alongRoute: alongRoute, routePreview: routePreview, isAtcsActive: isAtcsActive, distM: distM,
     setWorker: function (u) { WORKER = String(u || '').replace(/\/+$/, ''); },     // pemakaian tanpa peta (layar SOS): alamat Worker untuk proxy stream
     mount: function (cam, box) { injectCss(); return mount(cam, box); },     // pemutar langsung di dalam elemen mana pun (satu pemutar aktif sekaligus)
     marker: function (cam) { injectCss(); return makeMarker(cam); },         // marker Leaflet dengan popup pemutar
