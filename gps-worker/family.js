@@ -208,7 +208,7 @@ async function vehicleEmergencies(env, now, fresh) {
 }
 // Jalur terpisah: `vehicle.emergencies` HANYA alarm hardware GPS tracker; SOS dari HP anggota ada di `familySos` (own=true untuk pengirimnya: klien tidak menampilkan layar darurat untuk SOS miliknya sendiri).
 export function handleFamilyState(req, env, ctx) {
-  return guard(req, env, "GET", "fstate", { ip: 120, uid: 30 }, async (who) => {
+  return guard(req, env, "fstate", { ip: 120, uid: 30 }, async (who) => {
     if (!env.DB) throw new HttpError(500, "config", "D1 belum terpasang");
     const now = Date.now(), only = new URL(req.url).searchParams.get("only") === "vehicle";
     const all = await vehicleEmergencies(env, now, false), age = (a) => Math.max(0, Math.floor((now - a.alarmMs) / 1000)), mine = "HP-" + String(who.uid).slice(0, 12) + "-";
