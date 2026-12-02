@@ -5,7 +5,7 @@
 // =====================================================================================
 import { validLat, validLng, haversineM, cleanText } from "./security.js";
 import { fcmReady, broadcast } from "./fcm.js";
-import { telegram, telegramConfig } from "./geo.js";
+import { telegram, telegramConfig, railSnap, nearestStation } from "./geo.js";
 import { kvGet, kvSet } from "./index.js";
 import { familyFids } from "./iopgps.js";
 import { weatherAt, rainWarning } from "./bmkg.js";
@@ -127,7 +127,7 @@ const SPOTS = [
 ];
 // Koridor transit Smart Watchdog (bounding box lat/lon). HP anggota di dalam koridor + > 35 km/jam + motor ACC OFF => mode watchdog.
 const TRANSIT_CORRIDORS = [
-  { key: "krl", name: "KRL Bogor–Jakarta Kota (Depok Baru–Cawang)", latMin: -6.3950, latMax: -6.2420, lngMin: 106.8150, lngMax: 106.8650 },
+  { key: "krl", name: "KRL Bogor–Jakarta Kota", latMin: -6.6000, latMax: -6.1300, lngMin: 106.7850, lngMax: 106.8700 },
   { key: "lrt", name: "LRT Jabodebek (Cawang–Dukuh Atas–Setiabudi)", latMin: -6.2465, latMax: -6.2000, lngMin: 106.8210, lngMax: 106.8720 },
 ];
 const WATCHDOG_KMH = 35;
@@ -194,14 +194,65 @@ export async function briefingTick(env) {
   await telegram(env, `☀️ Briefing pagi ${b.date}\n${b.lines.join("\n")}\n${b.tip}`);
 }
 // Smart Watchdog: HP anggota > 35 km/jam, motor ACC OFF & parkir => kemungkinan HP di KRL/LRT, motor ditinggal; sensitivitas dinaikkan + ingatkan.
+// v-akurasi: bounding box hanyalah pra-filter kasar. Peringatan baru lolos bila ketiga filter terpenuhi:
+//   F1 titik awal akselerasi (titik "berhenti" terakhir sebelum bergerak) <= 150 m dari stasiun KRL/LRT;
+//   F2 posisi HP <= 75 m dari segmen rel (sekali melenceng > 75 m saat bergerak, perjalanan itu dibatalkan: ojol/mobil/tol Jagorawi/Margonda);
+//   F3 cooldown >= 30 menit per anggota + sekali per sesi perjalanan (anti-spam).
+// Batas hanya bisa DIPERKETAT lewat env (WATCHDOG_STATION_M, WATCHDOG_RAIL_M, WATCHDOG_COOLDOWN_MIN); tidak bisa dilonggarkan melewati spesifikasi.
+const clampNum = (v, d, lo, hi) => { const n = Number(v); return Math.max(lo, Math.min(hi, Number.isFinite(n) && n > 0 ? n : d)); };
+export function watchdogCfg(env) {
+  env = env || {};
+  return { minKmh: WATCHDOG_KMH, slowKmh: 10, stationM: clampNum(env.WATCHDOG_STATION_M, 150, 30, 150), railM: clampNum(env.WATCHDOG_RAIL_M, 75, 20, 75),
+    cooldownMs: clampNum(env.WATCHDOG_COOLDOWN_MIN, 30, 30, 720) * 60000, originMaxAgeMs: 10 * 60000, accMaxM: 50 };
+}
+/** Murni (tanpa I/O): satu sampel lokasi anggota -> state sesi baru + apakah sampel ini memenuhi F1+F2. prev = { slow, trip, notifyAt } dari KV. */
+export function watchdogEvaluate(prev, r, cfg) {
+  const s = { slow: (prev && prev.slow) || null, trip: (prev && prev.trip) || null, notifyAt: (prev && prev.notifyAt) || 0, seen: Number(r.last_seen_at) || 0 };
+  const out = { s, qualifies: false, why: "" }, lat = Number(r.lat), lng = Number(r.lng), kmh = Number(r.speed_kmh) || 0, acc = Number(r.accuracy);
+  if (!validLat(lat) || !validLng(lng)) { out.why = "bad_coord"; return out; }
+  if (Number.isFinite(acc) && acc > cfg.accMaxM) { out.why = "low_accuracy"; return out; }   // fix kasar: bukan bukti masuk maupun keluar jalur
+  if (kmh < cfg.slowKmh) {                                                                  // berhenti / jalan kaki: catat titik awal calon perjalanan, akhiri sesi sebelumnya
+    const st = nearestStation(lat, lng, cfg.stationM);
+    s.slow = { lat, lng, at: s.seen, station: st ? st.name : null }; s.trip = null; out.why = "slow"; return out;
+  }
+  if (!s.trip) {                                                                            // transisi berhenti -> bergerak = awal sesi perjalanan
+    const ok = !!(s.slow && s.slow.station && s.seen - s.slow.at <= cfg.originMaxAgeMs);
+    s.trip = { origin: ok ? s.slow.station : null, at: s.slow ? s.slow.at : s.seen, vetoed: !ok, notified: false };
+    if (!ok) out.why = "origin_not_station";
+  }
+  const snap = railSnap(lat, lng);
+  if (!snap || snap.dM > cfg.railM) { s.trip.vetoed = true; out.why = "off_track"; return out; }   // Filter 2
+  out.snap = snap;
+  if (s.trip.vetoed) { out.why = out.why || "vetoed"; return out; }
+  if (kmh > cfg.minKmh && corridorOf(lat, lng)) out.qualifies = true; else out.why = "below_speed";
+  return out;
+}
 export async function watchdogTick(env, st) {
   if (!env.DB || !st || st.acc === true) return;
-  const rows = ((await env.DB.prepare("SELECT fid,uid,name,lat,lng,speed_kmh FROM family_locations WHERE speed_kmh > 35 AND last_seen_at > ?").bind(Date.now() - 120000).all().catch(() => ({ results: [] }))).results) || [];
-  const far = rows.find((r) => validLat(r.lat) && validLat(st.lat) && Number(r.speed_kmh) > WATCHDOG_KMH && corridorOf(Number(r.lat), Number(r.lng)) && haversineM({ lat: r.lat, lng: r.lng }, st) > 500);
+  const now = Date.now(), cfg = watchdogCfg(env);
+  const rows = ((await env.DB.prepare("SELECT fid,uid,name,lat,lng,accuracy,speed_kmh,last_seen_at FROM family_locations WHERE sharing=1 AND lat IS NOT NULL AND lng IS NOT NULL AND last_seen_at > ?").bind(now - 120000).all().catch(() => ({ results: [] }))).results) || [];
+  const trk = (await kvGet(env, "smart_watch_trk").catch(() => null)) || {};
+  for (const k of Object.keys(trk)) if (now - (trk[k].seen || 0) > 3600000) delete trk[k];     // buang anggota yang sudah lama tidak melapor
+  let far = null, farKey = null;
+  for (const r of rows) {
+    const key = r.fid + ":" + r.uid, e = watchdogEvaluate(trk[key], r, cfg);
+    trk[key] = e.s;
+    if (!far && e.qualifies && validLat(st.lat) && haversineM({ lat: r.lat, lng: r.lng }, st) > 500) { far = r; farKey = key; }
+  }
   const cor = far ? corridorOf(Number(far.lat), Number(far.lng)) : null;
-  const g = (await kvGet(env, "smart_watch").catch(() => null)) || {}, now = Date.now();
+  const g = (await kvGet(env, "smart_watch").catch(() => null)) || {};
+  let notify = false;
+  if (far) {                                                                                  // Filter 3: cooldown per anggota + sekali per sesi perjalanan
+    const s = trk[farKey];
+    if (!s.trip.notified && now - (s.notifyAt || 0) >= cfg.cooldownMs) { s.notifyAt = now; s.trip.notified = true; notify = true; }
+  }
+  await kvSet(env, "smart_watch_trk", trk).catch(() => {});                                   // dicatat SEBELUM kirim: dua tick berhimpitan tidak mengirim ganda
   if (!far) { if (g.on) await kvSet(env, "smart_watch", { on: false, at: now }); return; }
-  if (!g.on) { await kvSet(env, "smart_watch", { on: true, at: now }); await telegram(env, `👁️ Smart Watchdog aktif: ${cleanText(far.name, 20) || "HP"} bergerak ${Math.round(far.speed_kmh)} km/jam di koridor ${cor ? cor.name : "KRL/LRT"}, motor ACC OFF di parkiran. Geofence 50 m diawasi ketat.`); }
+  if (!g.on) await kvSet(env, "smart_watch", { on: true, at: now });
+  if (notify) {
+    const s = trk[farKey], sn = railSnap(Number(far.lat), Number(far.lng));
+    await telegram(env, `👁️ Smart Watchdog aktif: ${cleanText(far.name, 20) || "HP"} bergerak ${Math.round(far.speed_kmh)} km/jam di koridor ${cor ? cor.name : "KRL/LRT"} (berangkat dari Stasiun ${cleanText(s.trip.origin, 30)}, ±${Math.round(sn ? sn.dM : 0)} m dari rel), motor ACC OFF di parkiran. Geofence 50 m diawasi ketat.`);
+  }
   const guard = (await kvGet(env, "smart_guard").catch(() => null)) || {};
   if (!guard.armed && validLat(st.lat)) await kvSet(env, "smart_guard", { ...guard, offSince: guard.offSince || now, armed: true, anchor: { lat: st.lat, lng: st.lng, at: now } });
 }

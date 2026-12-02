@@ -372,3 +372,53 @@ export async function decoratePos(env, res, path) {
     return new Response(JSON.stringify(j), { status: res.status, headers: h });
   } catch (e) { return res; }
 }
+
+// =====================================================================================
+// Smart Watchdog KRL/LRT — data spasial & verifikasi jalur (dipakai smart.js watchdogTick)
+//   Filter 1: titik awal akselerasi <= 150 m dari stasiun (nearestStation)
+//   Filter 2: posisi <= 75 m dari segmen rel antar-stasiun (railSnap, jarak tegak lurus ke segmen, dihitung dengan Haversine)
+// CATATAN: koordinat di bawah adalah titik tengah stasiun (akurasi praktis puluhan meter). Verifikasi/rapikan di lapangan atau OSM bila ada stasiun
+//   yang sering gagal terdeteksi; urutan elemen = urutan stasiun sepanjang jalur (garis rel dianggap lurus antar-stasiun berurutan).
+// =====================================================================================
+export const RAIL_LINES = [
+  { key: "krl", name: "KRL Commuter Line Bogor–Jakarta Kota", stations: [
+    { name: "Bogor", lat: -6.5948, lng: 106.7905 }, { name: "Cilebut", lat: -6.5308, lng: 106.8002 }, { name: "Bojonggede", lat: -6.4930, lng: 106.7952 },
+    { name: "Citayam", lat: -6.4488, lng: 106.8024 }, { name: "Depok", lat: -6.4049, lng: 106.8184 }, { name: "Depok Baru", lat: -6.3919, lng: 106.8213 },
+    { name: "Pondok Cina", lat: -6.3692, lng: 106.8323 }, { name: "Universitas Indonesia", lat: -6.3607, lng: 106.8317 }, { name: "Universitas Pancasila", lat: -6.3412, lng: 106.8344 },
+    { name: "Lenteng Agung", lat: -6.3305, lng: 106.8353 }, { name: "Tanjung Barat", lat: -6.3086, lng: 106.8388 }, { name: "Pasar Minggu", lat: -6.2845, lng: 106.8445 },
+    { name: "Pasar Minggu Baru", lat: -6.2618, lng: 106.8517 }, { name: "Duren Kalibata", lat: -6.2552, lng: 106.8550 }, { name: "Cawang", lat: -6.2428, lng: 106.8586 },
+    { name: "Tebet", lat: -6.2263, lng: 106.8587 }, { name: "Manggarai", lat: -6.2099, lng: 106.8502 }, { name: "Cikini", lat: -6.1983, lng: 106.8417 },
+    { name: "Gondangdia", lat: -6.1859, lng: 106.8396 }, { name: "Juanda", lat: -6.1667, lng: 106.8303 }, { name: "Sawah Besar", lat: -6.1604, lng: 106.8275 },
+    { name: "Mangga Besar", lat: -6.1503, lng: 106.8267 }, { name: "Jayakarta", lat: -6.1414, lng: 106.8232 }, { name: "Jakarta Kota", lat: -6.1376, lng: 106.8147 },
+  ] },
+  { key: "lrt", name: "LRT Jabodebek", stations: [
+    { name: "LRT Cawang", lat: -6.2458, lng: 106.8712 }, { name: "LRT Pancoran", lat: -6.2436, lng: 106.8452 }, { name: "LRT Kuningan", lat: -6.2339, lng: 106.8330 },
+    { name: "LRT Rasuna Said", lat: -6.2247, lng: 106.8310 }, { name: "LRT Setiabudi", lat: -6.2150, lng: 106.8240 }, { name: "LRT Dukuh Atas", lat: -6.2010, lng: 106.8225 },
+  ] },
+];
+const RAIL_STATIONS = RAIL_LINES.flatMap((l) => l.stations.map((s) => ({ ...s, line: l.key })));
+
+/** Stasiun terdekat dalam radius maxM (meter) atau null. Mengembalikan { name, line, dM }. */
+export function nearestStation(lat, lng, maxM) {
+  if (!validLat(lat) || !validLng(lng)) return null;
+  let best = null;
+  for (const s of RAIL_STATIONS) { const d = haversineM({ lat, lng }, s); if (d <= maxM && (!best || d < best.dM)) best = { name: s.name, line: s.line, dM: d }; }
+  return best;
+}
+/** Jarak tegak lurus titik p ke SEGMEN a–b (meter). Proyeksi planar lokal (akurat untuk segmen < ~10 km), jaraknya diukur dengan Haversine; t dijepit 0..1 (ujung segmen = jarak ke stasiun). */
+export function crossTrackM(p, a, b) {
+  const k = Math.cos((a.lat * Math.PI) / 180), ax = a.lng * k, bx = b.lng * k, px = p.lng * k;
+  const dx = bx - ax, dy = b.lat - a.lat, L2 = dx * dx + dy * dy;
+  const t = L2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (p.lat - a.lat) * dy) / L2)) : 0;
+  return haversineM(p, { lat: a.lat + t * dy, lng: a.lng + t * (b.lng - a.lng) });
+}
+/** Jarak minimum titik ke seluruh jalur rel (semua segmen KRL & LRT). Mengembalikan { dM, line, seg: "A–B" } atau null. */
+export function railSnap(lat, lng) {
+  if (!validLat(lat) || !validLng(lng)) return null;
+  let best = null;
+  for (const l of RAIL_LINES) for (let i = 0; i + 1 < l.stations.length; i++) {
+    const d = crossTrackM({ lat, lng }, l.stations[i], l.stations[i + 1]);
+    if (!best || d < best.dM) best = { dM: d, line: l.key, seg: l.stations[i].name + "–" + l.stations[i + 1].name };
+  }
+  return best;
+}
