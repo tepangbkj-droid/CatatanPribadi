@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://cdnjs.cloudflare.com https://accounts.google.com 'sha256-x/W/sfDBHIYEMRzY0McGCGw+s6pTxZeSV43wPfC/qu0=' 'sha256-7a0Rn4nneqmhY/eNfZXECWxOTU3WGg2JAI6VHQ2nyOk=' 'sha256-7ABb/toeohvmwKJNvUmA903hdps6txcYB2TPfeoJxlo='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://accounts.google.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://server.arcgisonline.com https://cdnjs.cloudflare.com; media-src 'self' blob: data: https: https://*.workers.dev https://jakcctv.jakarta.go.id https://cctv-jsc.balitower.co.id:8011 https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id; connect-src 'self' https://valhalla1.openstreetmap.de https://jakcctv.jakarta.go.id https://cctv-jsc.balitower.co.id:8011 https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id https://*.googleapis.com wss://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://accounts.google.com https://nominatim.openstreetmap.org https://router.project-osrm.org https://overpass-api.de https://overpass.kumi.systems https://overpass.private.coffee https://api.gold-api.com https://open.er-api.com https://api.frankfurter.app https://cdn.jsdelivr.net https://gps-worker.tepangbkj8.workers.dev https://telegram-proxy.tepangbkj8.workers.dev https://logam-mulia-api.iamutaki.workers.dev https://script.google.com https://script.googleusercontent.com https://api.anthropic.com https://api.groq.com https://openrouter.ai https://api.telegram.org https://www.gstatic.com; frame-src https: https://*.firebaseapp.com https://accounts.google.com https://*.windy.com https://jakcctv.jakarta.go.id https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id; worker-src 'self' blob:; object-src 'none'; manifest-src 'self'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://cdnjs.cloudflare.com https://accounts.google.com 'sha256-x/W/sfDBHIYEMRzY0McGCGw+s6pTxZeSV43wPfC/qu0=' 'sha256-7a0Rn4nneqmhY/eNfZXECWxOTU3WGg2JAI6VHQ2nyOk=' 'sha256-wtuDOy6/dPAXlh0ODLvAfcI/LBIYzfkIExPiMkbKMpQ='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://accounts.google.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://server.arcgisonline.com https://cdnjs.cloudflare.com; media-src 'self' blob: data: https: https://*.workers.dev https://jakcctv.jakarta.go.id https://cctv-jsc.balitower.co.id:8011 https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id; connect-src 'self' https://valhalla1.openstreetmap.de https://jakcctv.jakarta.go.id https://cctv-jsc.balitower.co.id:8011 https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id https://*.googleapis.com wss://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://accounts.google.com https://nominatim.openstreetmap.org https://router.project-osrm.org https://overpass-api.de https://overpass.kumi.systems https://overpass.private.coffee https://api.gold-api.com https://open.er-api.com https://api.frankfurter.app https://cdn.jsdelivr.net https://gps-worker.tepangbkj8.workers.dev https://telegram-proxy.tepangbkj8.workers.dev https://logam-mulia-api.iamutaki.workers.dev https://script.google.com https://script.googleusercontent.com https://api.anthropic.com https://api.groq.com https://openrouter.ai https://api.telegram.org https://www.gstatic.com; frame-src https: https://*.firebaseapp.com https://accounts.google.com https://*.windy.com https://jakcctv.jakarta.go.id https://dki-jkt.balitower.co.id:7028 https://cctv.balitower.co.id; worker-src 'self' blob:; object-src 'none'; manifest-src 'self'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
 <meta name="referrer" content="no-referrer">
 <script>(function(){var t="light";try{var v=localStorage.getItem("bk_theme");if(v==="dark")t="dark";}catch(e){}var d=document.documentElement;d.setAttribute("data-theme",t);d.style.colorScheme=t;if(t==="dark")d.classList.add("dark");})();</script>
 <script>if(window.top!==window.self){document.documentElement.style.display="none";try{window.top.location=window.self.location;}catch(e){}}</script>
@@ -1213,6 +1213,35 @@ html[data-theme="dark"] :focus-visible{outline:2px solid #A5B4FC;outline-offset:
 html[data-theme="dark"] .loc-switch input:not(:checked){background:#3B4A63;}
 html[data-theme="dark"] .loc-switch input::after{background:#F8FAFC;}
 html[data-theme="dark"] .loc-switch input:checked{background:var(--teal);}
+
+/* ===== v4.2.3 — touch target >= 44px (bottom-sheet & kendaraan), sisa warna terang di dark mode, Kunci Parkir ===== */
+.kd-seg button,.kd-chips button,#iopModal .btn,#iopModal button,.kd-btns .btn,.link-btn,.nb-x{min-height:44px}
+.kd-seg button{min-width:52px}
+.kd-chips button{min-width:44px}
+.nb-x{min-width:44px}
+.pl-stat{display:block;margin-top:2px}
+.pl-re{width:100%;min-height:44px;margin:4px 0 8px}
+.nv-rain{background:#DBEAFE;color:#1E3A8A;border-radius:12px;padding:8px 10px;font-size:12.5px;margin-bottom:8px;line-height:1.4}
+html[data-theme="dark"] .nv-rain{background:rgba(46,139,255,.20);color:#93C5FD}
+html[data-theme="dark"] .nb-dock{border-color:var(--line);background:var(--card)}
+html[data-theme="dark"] .nb-x{background:rgba(148,163,184,.25);color:var(--ink)}
+html[data-theme="dark"] .empty-box .link-btn{color:#6EE7B7}
+html[data-theme="dark"] .kd-seg{border-color:#33425C}
+html[data-theme="dark"] .kd-srow{border-bottom-color:rgba(148,163,184,.2)}
+html[data-theme="dark"] #iopModal .loc-card{background:var(--card);color:var(--ink)}
+
+/* Transaksi cepat (preset 1-tap) di modal Tambah transaksi */
+.tx-preset-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}.tx-preset-head label{margin:0}
+.tx-preset-row{display:flex;flex-wrap:wrap;gap:8px}
+.tx-preset{position:relative;min-height:44px;min-width:44px;padding:6px 12px;border-radius:12px;border:1.5px solid var(--line);background:var(--card);color:var(--ink);text-align:left;font-size:13px;font-weight:700;line-height:1.2}
+.tx-preset small{display:block;font-weight:600;color:var(--ink-soft);font-size:11.5px}
+.tx-preset.inc{border-color:#0FAE73}.tx-preset.exp{border-color:#F0355A}
+.tx-preset:disabled{opacity:.6}
+.tx-preset .tx-preset-x{position:absolute;top:-8px;right:-8px;width:28px;height:28px;border-radius:50%;background:#D90429;color:#fff;display:flex;align-items:center;justify-content:center;font-size:15px;line-height:1}
+.tx-preset-new{margin-top:10px}.tx-preset-new .btn{min-height:44px}
+.tx-preset-form{display:flex;gap:8px;margin-top:8px}.tx-preset-form input{flex:1;min-width:0;min-height:44px}.tx-preset-form .btn{width:auto;padding:0 18px}
+#txUndo{position:fixed;left:12px;right:12px;bottom:max(16px,env(safe-area-inset-bottom));z-index:100003;max-width:440px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px 6px 14px;border-radius:14px;background:#1E293B;color:#fff;font-size:14px;box-shadow:0 10px 26px -8px rgba(0,0,0,.5)}
+#txUndo button{min-height:44px;min-width:44px;padding:0 12px;border:0;background:transparent;color:#7DD3FC;font-weight:800;font-size:14px}
 </style>
 </head>
 <body class="nav-sidebar">
@@ -1256,6 +1285,15 @@ html[data-theme="dark"] .loc-switch input:checked{background:var(--teal);}
 <symbol id="si-vol" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 010 6M18 6.5a8 8 0 010 11"/></symbol>
 <symbol id="si-vol-off" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></symbol>
 <symbol id="si-parking" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9.5 17V7.5h3.2a2.8 2.8 0 010 5.6H9.5"/></symbol>
+<symbol id="si-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+<symbol id="si-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+<symbol id="si-pause" viewBox="0 0 24 24"><path d="M8.5 5.5v13M15.5 5.5v13"/></symbol>
+<symbol id="si-stop-sq" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+<symbol id="si-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+<symbol id="si-undo" viewBox="0 0 24 24"><path d="M9 7L4.5 11.5 9 16M5 11.5h9.5a5 5 0 010 10H12"/></symbol>
+<symbol id="si-cloud-rain" viewBox="0 0 24 24"><path d="M7 15.5a4 4 0 01-.5-7.97A5.5 5.5 0 0117 9a3.3 3.3 0 01.5 6.5M9 18.5l-1 2M13 18.5l-1 2M17 18.5l-1 2"/></symbol>
+<symbol id="si-thermo" viewBox="0 0 24 24"><path d="M10 14.5V5a2 2 0 014 0v9.5a4 4 0 11-4 0z"/><path d="M12 9v7"/></symbol>
+<symbol id="si-wind" viewBox="0 0 24 24"><path d="M3 9h10a2.5 2.5 0 10-2.5-2.5M3 14h14a2.5 2.5 0 11-2.5 2.5M3 19h6"/></symbol>
 <symbol id="si-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
 <symbol id="si-crown" viewBox="0 0 24 24"><path d="M3.5 8l4.5 4 4-6 4 6 4.5-4-1.5 10h-14L3.5 8z"/></symbol>
 <symbol id="si-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M14.5 9.2a3 3 0 00-5 2c0 3 5 1.6 5 4.4a3 3 0 01-5 2M12 6.5v1.5M12 16v1.5"/></symbol>
@@ -1912,6 +1950,11 @@ html[data-theme="dark"] .loc-switch input:checked{background:var(--teal);}
       <button type="button" data-type="income">Pemasukan</button>
       <button type="button" data-type="expense">Pengeluaran</button>
     </div>
+    <div class="field tx-presets" id="txPresetsBox" hidden>
+      <div class="tx-preset-head"><label id="txPresetsLbl">Transaksi cepat</label><button type="button" class="link-btn" id="txPresetManage" aria-pressed="false">Kelola</button></div>
+      <div class="tx-preset-row" id="txPresets" role="group" aria-labelledby="txPresetsLbl"></div>
+      <div class="field-hint" id="txPresetHint" role="status"></div>
+    </div>
     <div class="field">
       <label>Kategori</label>
       <select id="txCategory"></select>
@@ -1932,6 +1975,13 @@ html[data-theme="dark"] .loc-switch input:checked{background:var(--teal);}
       <input type="date" id="txDate">
     </div>
     <button class="btn btn-primary" id="btnSaveTx">Simpan transaksi</button>
+    <div class="tx-preset-new" id="txPresetNewBox" hidden>
+      <button type="button" class="btn btn-ghost" id="btnSavePreset">Simpan isian ini sebagai preset</button>
+      <div class="tx-preset-form" id="txPresetForm" hidden>
+        <input type="text" id="txPresetLabel" maxlength="40" placeholder="Nama tombol, mis. Parkir" aria-label="Nama tombol preset">
+        <button type="button" class="btn btn-primary" id="txPresetOk">Simpan</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -2317,8 +2367,8 @@ html[data-theme="dark"] .loc-switch input:checked{background:var(--teal);}
 const _ic=(n,c)=>'<svg class="si '+(c||'')+'" aria-hidden="true"><use href="#si-'+n+'"/></svg>';
 const IC={ok:_ic('ok','si-ok'),bad:_ic('x','si-bad'),warn:_ic('warn','si-warn'),wait:_ic('wait','si-wait'),stop:_ic('stop','si-bad'),help:_ic('help'),dotOk:_ic('dot','si-ok'),dotBad:_ic('dot','si-bad')};
 // ---- emojify: ikon UI (emoji antarmuka) -> SVG saat runtime. Emoji konten pengguna tidak dipetakan. ----
-const UI_EMO={'📍':'pin','📌':'pin','🔔':'bell','🔕':'bell-off','📹':'video','🎥':'video','🆘':'sos','🏍':'moto','🗺':'map','🧭':'compass','🔄':'refresh','🔊':'vol','🔇':'vol-off','🅿':'parking','🎯':'target','👑':'crown','🪙':'coin','🗑':'trash','🔒':'lock','🔐':'lock','🔓':'lock-open','🖐':'finger','⚙':'gear','📋':'clipboard','📅':'calendar','🕒':'wait','🔎':'search','🔍':'search','📞':'phone','📲':'phone','📥':'download','⬇':'download','⬆':'up','⬅':'left','➡':'right','🔗':'link','🔑':'key','🔋':'battery','🪫':'battery-low','🔌':'plug','📡':'signal','🛰':'signal','🛡':'shield','📷':'camera','📺':'tv','🚦':'traffic','🛣':'road','👀':'eye','🤖':'robot','🎁':'gift','🎉':'sparkle','✨':'sparkle','📨':'mail','🚀':'rocket','🏁':'flag','📒':'book','📔':'book','🔧':'wrench','🧰':'wrench','🧪':'flask','🤝':'users','👥':'users','🎧':'headphones','💜':'heart','👆':'finger','🧹':'refresh','📜':'list','📏':'ruler','📴':'signal-off','📟':'phone','🎛':'sliders','🕹':'sliders','🎙':'mic','👂':'eye','📳':'phone','♻':'refresh','📄':'file','⚡':'bolt','👣':'road','🛢':'drop','⛓':'link','🛑':'stop','💬':'chat','➕':'plus','📈':'trend-up','📉':'trend-down'};
-const UI_RX=/(📍|📌|🔔|🔕|📹|🎥|🆘|🏍|🗺|🧭|🔄|🔊|🔇|🅿|🎯|👑|🪙|🗑|🔒|🔐|🔓|🖐|⚙|📋|📅|🕒|🔎|🔍|📞|📲|📥|⬇|⬆|⬅|➡|🔗|🔑|🔋|🪫|🔌|📡|🛰|🛡|📷|📺|🚦|🛣|👀|🤖|🎁|🎉|✨|📨|🚀|🏁|📒|📔|🔧|🧰|🧪|🤝|👥|🎧|💜|👆|🧹|📜|📏|📴|📟|🎛|🕹|🎙|👂|📳|♻|📄|⚡|👣|🛢|⛓|🛑|💬|➕|📈|📉)\uFE0F?/g;
+const UI_EMO={'✕':'close','✖':'close','✓':'check','✔':'check','✅':'ok','⏸':'pause','⏹':'stop-sq','⏳':'wait','⏱':'wait','⏰':'wait','⛶':'expand','↩':'undo','🌦':'cloud-rain','🌧':'cloud-rain','🌡':'thermo','💧':'drop','💨':'wind','🔴':'dot:si-bad','📍':'pin','📌':'pin','🔔':'bell','🔕':'bell-off','📹':'video','🎥':'video','🆘':'sos','🏍':'moto','🗺':'map','🧭':'compass','🔄':'refresh','🔊':'vol','🔇':'vol-off','🅿':'parking','🎯':'target','👑':'crown','🪙':'coin','🗑':'trash','🔒':'lock','🔐':'lock','🔓':'lock-open','🖐':'finger','⚙':'gear','📋':'clipboard','📅':'calendar','🕒':'wait','🔎':'search','🔍':'search','📞':'phone','📲':'phone','📥':'download','⬇':'download','⬆':'up','⬅':'left','➡':'right','🔗':'link','🔑':'key','🔋':'battery','🪫':'battery-low','🔌':'plug','📡':'signal','🛰':'signal','🛡':'shield','📷':'camera','📺':'tv','🚦':'traffic','🛣':'road','👀':'eye','🤖':'robot','🎁':'gift','🎉':'sparkle','✨':'sparkle','📨':'mail','🚀':'rocket','🏁':'flag','📒':'book','📔':'book','🔧':'wrench','🧰':'wrench','🧪':'flask','🤝':'users','👥':'users','🎧':'headphones','💜':'heart','👆':'finger','🧹':'refresh','📜':'list','📏':'ruler','📴':'signal-off','📟':'phone','🎛':'sliders','🕹':'sliders','🎙':'mic','👂':'eye','📳':'phone','♻':'refresh','📄':'file','⚡':'bolt','👣':'road','🛢':'drop','⛓':'link','🛑':'stop','💬':'chat','➕':'plus','📈':'trend-up','📉':'trend-down'};
+const UI_RX=/(✕|✖|✓|✔|✅|⏸|⏹|⏳|⏱|⏰|⛶|↩|🌦|🌧|🌡|💧|💨|🔴|📍|📌|🔔|🔕|📹|🎥|🆘|🏍|🗺|🧭|🔄|🔊|🔇|🅿|🎯|👑|🪙|🗑|🔒|🔐|🔓|🖐|⚙|📋|📅|🕒|🔎|🔍|📞|📲|📥|⬇|⬆|⬅|➡|🔗|🔑|🔋|🪫|🔌|📡|🛰|🛡|📷|📺|🚦|🛣|👀|🤖|🎁|🎉|✨|📨|🚀|🏁|📒|📔|🔧|🧰|🧪|🤝|👥|🎧|💜|👆|🧹|📜|📏|📴|📟|🎛|🕹|🎙|👂|📳|♻|📄|⚡|👣|🛢|⛓|🛑|💬|➕|📈|📉)\uFE0F?/g;
 const UI_SKIP='svg,script,style,textarea,option,title,noscript';
 function emojify(root){
   if(!root) return;
@@ -2335,7 +2385,7 @@ function emojify(root){
     const frag=document.createDocumentFragment(); let last=0;
     t.replace(UI_RX,(m,e,off)=>{
       if(off>last) frag.appendChild(document.createTextNode(t.slice(last,off)));
-      const tpl=document.createElement('template'); tpl.innerHTML=_ic(UI_EMO[e]); frag.appendChild(tpl.content.firstChild);
+      const tpl=document.createElement('template'); const ev=UI_EMO[e].split(':'); tpl.innerHTML=_ic(ev[0],ev[1]); frag.appendChild(tpl.content.firstChild);
       last=off+m.length; return m;
     });
     if(last<t.length) frag.appendChild(document.createTextNode(t.slice(last)));
@@ -2418,7 +2468,7 @@ let authTok = '', familyId = null, familyInfo = {}, familyReady = false, listene
 let userProfile = { name:'', email:'', photo:'' };
 const FID_ALPHA = 'abcdefghijklmnopqrstuvwxyz0123456789', B32 = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 // Naikkan APP_VERSION (dan VERSION di sw.js) setiap kali merilis pembaruan.
-const APP_VERSION = '4.2.2';
+const APP_VERSION = '4.2.3';
 let iopMaint = null, iopMaintAt = 0, iopBrief = null, iopBriefAt = 0, iopExtraBusy = false;
 const FUEL_RANGE_KM = 180;   // sama dengan FUEL_ALERT_KM di gps-worker/smart.js
 const MAINT_DEFS = [['oil_engine', 'Oli mesin', 2000, 'oilEngineRemKm'], ['oil_gear', 'Oli gearbox', 4000, 'oilGearRemKm'], ['cvt_brake', 'CVT / kampas rem', 8000, 'cvtBrakeRemKm']];
@@ -3247,7 +3297,7 @@ const nbWxCache = {};
 let locNearT = 0;
 (function(){
   const st = document.createElement('style');
-  st.textContent = '.nb-dock{margin:10px 0;padding:10px;border:1px solid #e3def5;border-radius:16px;background:var(--card,#fff);box-shadow:0 6px 18px rgba(34,26,61,.08)}.nb-dock.hidden{display:none}.nb-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}.nb-x{border:0;background:#eee;border-radius:50%;width:30px;height:30px;font-size:14px;flex:none}.nb-wx{font-size:13px;margin:2px 0 8px;line-height:1.4}.loc-near{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:13px}.loc-near span{min-width:0}.nv-ahead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0;padding:8px 10px;border-radius:12px;background:#FEF3C7;color:#78350F;font-size:13px}.nv-ahead.hidden{display:none}';
+  st.textContent = '.nb-dock{margin:10px 0;padding:10px;border:1px solid var(--line,#e3def5);border-radius:16px;background:var(--card,#fff);box-shadow:0 6px 18px rgba(34,26,61,.08)}.nb-dock.hidden{display:none}.nb-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}.nb-x{border:0;background:rgba(148,163,184,.25);color:inherit;border-radius:50%;width:44px;height:44px;font-size:14px;flex:none}.nb-wx{font-size:13px;margin:2px 0 8px;line-height:1.4}.loc-near{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:13px}.loc-near span{min-width:0}.nv-ahead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0;padding:8px 10px;border-radius:12px;background:#FEF3C7;color:#78350F;font-size:13px}.nv-ahead.hidden{display:none}';
   document.head.appendChild(st);
 })();
 function nbCctvOk(){ return !!(window.CctvPublic && CctvPublic.nearby); }
@@ -4447,6 +4497,7 @@ if('serviceWorker' in navigator){
     if(m.type === 'sos-push' && m.payload && m.payload.kind === 'sos'){ iopSosModal(m.payload); try{ iopLoad(true); }catch(err){} }
     if(m.type === 'sos-open'){ try{ setActiveTab('kendaraan'); }catch(err){} iopSosModal(m.payload || {}); }
     if(m.type === 'push-resubscribe'){ iopPushSynced = false; iopPushSync(); }
+    if(m.type === 'parking-open'){ iopParkingOpen(m.payload || {}); }
     if(m.type === 'sos-ack' && m.payload && m.payload.alarmId){ sosUniAckWhenReady(m.payload.alarmId); }
   });
 }
@@ -4468,6 +4519,53 @@ window.addEventListener('load', ()=>{                           // dibuka dari n
     iopSosModal({ alarmId:q.get('alarm_id') || '', lat:q.get('lat'), lon:q.get('lon'), test:q.get('test') === '1', name:q.get('test') === '1' ? 'Simulasi SOS' : 'Alarm SOS kendaraan' });
     try{ history.replaceState(null, '', location.pathname); }catch(e){}
   }, 900);
+});
+// ----- Kunci Parkir Pintar (alarm bila motor bergeser saat mesin mati). Status dari /api/device/status -> parkingLock; ubah lewat POST /api/device/parking-lock. -----
+const IOP_PLOCK_RADII = [10, 15, 25, 50, 100];
+function iopPlockHtml(seg){
+  const pl = iopSt && iopSt.parkingLock; if(!pl) return '';
+  let stat;
+  if(!pl.on) stat = 'Mati • alarm bila motor bergeser saat mesin mati';
+  else if(pl.armed) stat = 'Terkunci • radius ' + pl.radiusM + ' m' + (pl.alerts ? ' • ' + pl.alerts + ' peringatan' : '');
+  else if(pl.settling) stat = 'Menunggu posisi stabil (±1 menit)…';
+  else stat = 'Siaga • terkunci otomatis setelah mesin mati';
+  let h = seg('🅿️ Kunci Parkir Pintar', !!pl.on, 'plock:on', 'plock:off', '<small class="field-hint pl-stat" id="plStat" role="status"> ' + escapeHtml(stat) + '</small>');
+  h += '<div class="field-hint" style="margin:6px 0 0;">Radius alarm:</div><div class="kd-chips" id="plRadius">'
+    + IOP_PLOCK_RADII.map(r=>'<button type="button" class="' + (pl.radiusM === r ? 'sel' : '') + '" data-iop="plradius:' + r + '" aria-pressed="' + (pl.radiusM === r) + '">' + r + 'm</button>').join('') + '</div>';
+  if(pl.on && pl.armed) h += '<button type="button" class="btn btn-ghost pl-re" data-iop="plreanchor">🅿️ Kunci ulang titik parkir di sini</button>';
+  return h;
+}
+async function iopPlockSet(action, radiusM){
+  try{
+    const body = { action }; if(radiusM) body.radiusM = radiusM;
+    const j = await iopApi('/api/device/parking-lock', { method:'POST', body });
+    if(j && j.lock && iopSt) iopSt.parkingLock = j.lock;
+    showToast(action === 'on' ? 'Kunci Parkir Pintar aktif' : action === 'off' ? 'Kunci Parkir Pintar dimatikan' : action === 'radius' ? 'Radius alarm ' + radiusM + ' m' : 'Titik parkir akan dikunci ulang');
+    if(action === 'on' && !iopPushActive()) setTimeout(()=>showToast('Aktifkan Notifikasi SOS di HP ini supaya peringatan sampai'), 1800);
+    try{ renderKendaraan(); }catch(e){}
+    iopLoad(true);
+  }catch(e){ showToast('Gagal: ' + e.message, true); }
+}
+// Dibuka dari notifikasi/Telegram: ?parking=1&engine=cutoff -> tab Kendaraan + langkah awal Matikan Mesin (TETAP wajib sidik jari/TOTP; tidak ada yang berjalan otomatis).
+function iopParkingOpen(o){
+  o = o || {};
+  try{ setActiveTab('kendaraan'); }catch(e){}
+  if(!o.engine){ try{ iopLoad(true); }catch(e){} return; }
+  let tries = 0;
+  const go = ()=>{
+    if(iopSt && iopSt.canCommand){ iopStopStep1(); return; }
+    if(iopSt && iopSt.canCommand === false){ showToast('Akun ini tidak boleh mematikan mesin', true); return; }
+    if(++tries > 40){ showToast('Buka tab Kendaraan lalu ketuk Matikan Mesin', true); return; }
+    setTimeout(go, 500);
+  };
+  setTimeout(go, 600);
+}
+window.addEventListener('load', ()=>{
+  const q = new URLSearchParams(location.search);
+  if(q.get('parking') !== '1') return;
+  const o = { engine: q.get('engine') === 'cutoff', map: q.get('map') === '1', lat: parseFloat(q.get('lat')), lon: parseFloat(q.get('lon')) };
+  try{ history.replaceState(null, '', location.pathname); }catch(e){}
+  iopParkingOpen(o);
 });
 function iopModalAction(a){
   if(iopExtraModal(a)) return;
@@ -4508,6 +4606,10 @@ document.getElementById('kdBody').addEventListener('click', async (e)=>{
   e.preventDefault();
   const act = b.dataset.iop;
   if(act === 'hist') return iopHistOpen();
+  if(act === 'plock:on') return iopPlockSet('on');
+  if(act === 'plock:off') return iopPlockSet('off');
+  if(act.indexOf('plradius:') === 0) return iopPlockSet('radius', Number(act.slice(9)));
+  if(act === 'plreanchor') return iopPlockSet('reanchor');
   if(act === 'park') return iopParkToggle(false);
   if(act === 'parkauto') return iopParkToggle(true);
   if(act === 'reboot'){ if(confirm('Reboot perangkat GPS? Pelacakan terputus beberapa menit.')) iopCtl('REBOOT', 'Reboot perangkat', true); return; }
@@ -4803,6 +4905,7 @@ function iopCtlHtml(){
     + '<button type="button" class="' + (v === true ? 'sel on' : '') + '"' + (v === true ? '' : ' data-iop="' + onAct + '"') + '>ON</button></div></div>';
   let h = '<div class="kd-sec">🛡️ Keamanan &amp; Sensor</div>';
   h += seg('🅿️ Mode Parkir', !!pk.on, 'park', 'park', pk.mode === 'manual' ? ' <a href="#" data-iop="parkauto" style="font-size:11px;">(otomatis)</a>' : ' <small class="field-hint">otomatis</small>');
+  h += iopPlockHtml(seg);
   h += seg('📳 Alarm Getar', sn.senalm, 'on:senalm', 'off:senalm') + seg('🏃 Alarm Gerakan', sn.moving, 'on:moving', 'off:moving');
   h += '<div class="kd-sec" style="margin-top:12px;">📍 Zona Aman (Geofence)' + (sz ? ' — aktif ' + sz.radius + ' m' + (sz.armed ? '' : ' (sudah memicu)') : '') + '</div>'
     + '<div class="kd-chips">' + [0, 50, 100, 250, 500].map(r=>'<button type="button" class="' + ((sz ? sz.radius : 0) === r ? 'sel' : '') + '" data-iop="zone:' + r + '">' + (r ? r + 'm' : 'Mati') + '</button>').join('') + '</div>';
@@ -7530,6 +7633,7 @@ async function saveTransaction(data){
     showToast('Transaksi disimpan');
     sendTelegramNotification(data);
     notifyTxFamily(txRef.id, data);
+    return txRef.id;
   }catch(e){
     console.error('saveTransaction', e);
     showToast(errorMessage(e), true);
@@ -9292,7 +9396,7 @@ async function nvRouteInfo(){
   let h = '';
   alerts.slice(0, 2).forEach(x=>{ h += `<div class="nv-warn"><b>Peringatan dini BMKG: ${escapeHtml(x.a.event || x.a.headline || 'cuaca ekstrem')}</b> di sekitar jalur rute (±${Math.round(x.km)} km).</div>`; });
   const rainy = rows.filter(r=>r.w && /hujan|petir/i.test(r.w.desc || ''));
-  if(rainy.length) h += `<div class="nv-warn" style="background:#DBEAFE;color:#1E3A8A;">🌧️ Perkiraan hujan di ${escapeHtml([...new Set(rainy.map(r=>r.place.kecamatan || r.place.kotkab || 'rute'))].slice(0, 3).join(', '))}. Siapkan jas hujan &amp; kurangi kecepatan.</div>`;
+  if(rainy.length) h += `<div class="nv-warn nv-rain">🌧️ Perkiraan hujan di ${escapeHtml([...new Set(rainy.map(r=>r.place.kecamatan || r.place.kotkab || 'rute'))].slice(0, 3).join(', '))}. Siapkan jas hujan &amp; kurangi kecepatan.</div>`;
   const seen = new Set();
   rows.forEach(r=>{
     if(r.err){ return; }
@@ -10060,6 +10164,7 @@ document.getElementById('btnFab').addEventListener('click', ()=>{
     setTxType('expense');
     renderCategorySelect();
     openModal('modalTx');
+    txPresetsOpen();
   }
 });
 
@@ -10121,6 +10226,103 @@ function receiptToJpeg(file, maxSide){
       hint.textContent = 'Terbaca: ' + (j.merchant || 'merchant tidak dikenal') + ' • ' + formatRupiah(j.amount) + '. Periksa sebelum menyimpan.'; hint.hidden = false;
     }catch(e){ hint.textContent = 'Gagal membaca struk: ' + ((e && e.message) || 'coba foto lebih jelas'); hint.hidden = false; }
     btn.disabled = false; btn.textContent = 'Scan Struk / QRIS myBCA';
+  });
+})();
+
+// ---------- Transaksi cepat (preset 1-tap, dibagi satu keluarga) -> gps-worker /api/bukukas/presets (migrasi 0010) ----------
+const txPre = { list:[], loadedAt:0, manage:false, busy:false, unavailable:false };
+function txPresetCat(p){                                    // cocokkan kategori preset ke kategori Kas yang ada (id dulu, lalu nama)
+  const byId = p.categoryId ? categories.find(c=>c.id === p.categoryId) : null;
+  const nm = String(p.categoryName || p.label || '').trim().toLowerCase();
+  const c = byId || (nm ? categories.find(x=>String(x.name || '').trim().toLowerCase() === nm) : null);
+  return c ? { id:c.id, name:c.name } : { id:null, name:p.categoryName || p.label || 'Tanpa kategori' };
+}
+function txPresetRender(){
+  const box = document.getElementById('txPresetsBox'), row = document.getElementById('txPresets'), hint = document.getElementById('txPresetHint');
+  if(!box || !row) return;
+  box.hidden = txPre.unavailable;
+  const mg = document.getElementById('txPresetManage'); if(mg){ mg.textContent = txPre.manage ? 'Selesai' : 'Kelola'; mg.setAttribute('aria-pressed', String(txPre.manage)); }
+  row.innerHTML = txPre.list.map(p=>{
+    const inc = p.type === 'income', amt = Number(p.amount) > 0 ? (inc ? '+' : '−') + formatRupiah(p.amount) : 'Tanya jumlah';
+    return '<button type="button" class="tx-preset ' + (inc ? 'inc' : 'exp') + '" data-preset="' + escapeHtml(p.id) + '" aria-label="' + (txPre.manage ? 'Hapus preset ' : (inc ? 'Catat pemasukan ' : 'Catat pengeluaran ')) + escapeHtml(p.label) + ' ' + escapeHtml(amt) + '">'
+      + escapeHtml(p.label) + '<small>' + escapeHtml(amt) + '</small>' + (txPre.manage ? '<span class="tx-preset-x" aria-hidden="true">×</span>' : '') + '</button>';
+  }).join('');
+  if(hint) hint.textContent = txPre.manage ? 'Ketuk preset untuk menghapusnya.' : (txPre.list.length ? 'Ketuk sekali untuk langsung mencatat (bisa dibatalkan).' : 'Belum ada preset. Isi form lalu ketuk “Simpan isian ini sebagai preset”.');
+  const nb = document.getElementById('txPresetNewBox'); if(nb) nb.hidden = txPre.unavailable;
+}
+async function txPresetsOpen(force){
+  try{ document.getElementById('txPresetForm').hidden = true; }catch(e){}
+  txPre.manage = false;
+  if(txPre.unavailable && !force){ txPresetRender(); return; }
+  txPresetRender();
+  if(!force && txPre.loadedAt && Date.now() - txPre.loadedAt < 60000) return;
+  try{
+    const j = await famApi('/api/bukukas/presets');
+    txPre.list = Array.isArray(j.presets) ? j.presets : []; txPre.loadedAt = Date.now(); txPre.unavailable = false;
+  }catch(e){
+    if(e && (e.status === 503 || e.status === 404)) txPre.unavailable = true;      // migrasi 0010 belum dijalankan / Worker lama: sembunyikan fitur
+    else console.warn('presets', e && e.message);
+  }
+  txPresetRender();
+}
+function txUndoShow(id, text){
+  let el = document.getElementById('txUndo'); if(el) el.remove();
+  el = document.createElement('div'); el.id = 'txUndo'; el.setAttribute('role', 'status');
+  const sp = document.createElement('span'); sp.textContent = text; el.appendChild(sp);
+  const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Batalkan';
+  b.addEventListener('click', async ()=>{ el.remove(); try{ await deleteDocFast(doc(txColRef(), id)); showToast('Transaksi dibatalkan'); }catch(e){ showToast(errorMessage(e), true); } });
+  el.appendChild(b); document.body.appendChild(el);
+  setTimeout(()=>{ if(el.isConnected) el.remove(); }, 7000);
+}
+async function txPresetTap(id){
+  const p = txPre.list.find(x=>x.id === id); if(!p) return;
+  if(txPre.manage){
+    if(!confirm('Hapus preset "' + p.label + '"?')) return;
+    try{ await famApi('/api/bukukas/presets?id=' + encodeURIComponent(p.id), { method:'DELETE' }); txPre.list = txPre.list.filter(x=>x.id !== id); txPresetRender(); }
+    catch(e){ showToast('Gagal menghapus: ' + ((e && e.message) || 'coba lagi'), true); }
+    return;
+  }
+  const cat = txPresetCat(p);
+  if(!(Number(p.amount) > 0)){                              // nominal 0 = tanya saat dipakai: isi form, fokus ke Jumlah
+    setTxType(p.type); renderCategorySelect();
+    if(cat.id) document.getElementById('txCategory').value = cat.id;
+    document.getElementById('txNote').value = p.note || '';
+    const a = document.getElementById('txAmount'); a.value = ''; a.focus();
+    return;
+  }
+  if(txPre.busy) return;                                    // cegah ketuk ganda = transaksi ganda
+  if(!uid){ showToast('Belum terhubung ke Firebase, coba lagi sebentar.', true); return; }
+  txPre.busy = true;
+  document.querySelectorAll('#txPresets .tx-preset').forEach(b=>{ b.disabled = true; });
+  try{
+    const txId = await saveTransaction({ type:p.type, categoryId:cat.id, categoryName:cat.name, amount:Number(p.amount), note:p.note || '', date:todayISO() });
+    closeModal('modalTx');
+    if(txId) txUndoShow(txId, (p.type === 'income' ? 'Pemasukan ' : 'Pengeluaran ') + formatRupiah(p.amount) + ' • ' + p.label);
+    famApi('/api/bukukas/presets/use', { method:'POST', body:{ id:p.id } }).then(()=>{ p.useCount = (p.useCount || 0) + 1; txPre.list.sort((a, b)=>(a.sortOrder - b.sortOrder) || ((b.useCount || 0) - (a.useCount || 0))); }).catch(()=>{});
+  }catch(e){ /* toast kesalahan sudah ditampilkan saveTransaction */ }
+  finally{ txPre.busy = false; document.querySelectorAll('#txPresets .tx-preset').forEach(b=>{ b.disabled = false; }); }
+}
+(function(){
+  const row = document.getElementById('txPresets'), mg = document.getElementById('txPresetManage'), nb = document.getElementById('btnSavePreset'), fm = document.getElementById('txPresetForm'), ok = document.getElementById('txPresetOk');
+  if(!row) return;
+  row.addEventListener('click', (e)=>{ const b = e.target.closest('[data-preset]'); if(b) txPresetTap(b.dataset.preset); });
+  mg.addEventListener('click', ()=>{ txPre.manage = !txPre.manage; txPresetRender(); });
+  nb.addEventListener('click', ()=>{
+    const sel = document.getElementById('txCategory'), cn = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : '';
+    document.getElementById('txPresetLabel').value = (document.getElementById('txNote').value.trim() || cn || '').slice(0, 40);
+    fm.hidden = !fm.hidden; if(!fm.hidden) document.getElementById('txPresetLabel').focus();
+  });
+  ok.addEventListener('click', async ()=>{
+    const label = document.getElementById('txPresetLabel').value.trim();
+    if(!label){ showToast('Nama tombol wajib diisi', true); return; }
+    const sel = document.getElementById('txCategory'), opt = sel.options[sel.selectedIndex];
+    ok.disabled = true;
+    try{
+      const j = await famApi('/api/bukukas/presets', { method:'POST', body:{ type:selectedTxType, label, amount:moneyValue(document.getElementById('txAmount')), categoryId:sel.value || '', categoryName:opt ? opt.text : '', note:document.getElementById('txNote').value.trim().slice(0, 80) } });
+      if(j.preset){ txPre.list.push(j.preset); txPre.list.sort((a, b)=>(a.sortOrder - b.sortOrder) || ((b.useCount || 0) - (a.useCount || 0))); }
+      fm.hidden = true; txPresetRender(); showToast('Preset "' + label + '" disimpan', false, true);
+    }catch(e){ showToast(e && e.status === 409 ? 'Preset sudah penuh (maks 30). Hapus yang tidak dipakai.' : 'Gagal menyimpan preset: ' + ((e && e.message) || 'coba lagi'), true); }
+    ok.disabled = false;
   });
 })();
 

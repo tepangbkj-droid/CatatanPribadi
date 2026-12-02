@@ -7,7 +7,7 @@
 // Data transaksi tetap diambil langsung dari Firebase saat online.
 //
 // Setiap rilis: naikkan VERSION di sini DAN APP_VERSION di index.html.
-const VERSION = '4.2.2';
+const VERSION = '4.2.3';
 const CACHE_NAME = 'buku-kas-shell-' + VERSION;
 const APP_SHELL = ['./', './index.html', './bmkg-layers.js', './map-pro.js', './traffic-layer.js', './cctv-public.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
@@ -68,18 +68,20 @@ self.addEventListener('push', (event) => event.waitUntil((async () => {
   let d = {};
   try { d = event.data ? event.data.json() : {}; } catch (e) { d = { title: 'Pemberitahuan', body: event.data ? event.data.text() : '' }; }
   const sos = d.kind === 'sos';
+  const plock = d.kind === 'parking_lock';          // Kunci Parkir Pintar: motor bergeser saat mesin mati
   const opts = {
     body: String(d.body || '').slice(0, 300),
     icon: 'icon-192.png',
     badge: sos ? SOS_BADGE : 'icon-192.png',        // lencana segitiga peringatan khusus alarm SOS
     tag: String(d.tag || (sos ? 'sos' : 'info')).slice(0, 80),
     renotify: !String(d.tag || '').startsWith('tx-'),  // SOS baru tetap berbunyi lagi; transaksi (tag tx-<id>) diganti diam-diam, tidak bunyi ganda
-    requireInteraction: sos,                         // tidak hilang sendiri sampai disentuh
+    requireInteraction: sos || plock,                // tidak hilang sendiri sampai disentuh (SOS & Kunci Parkir)
     silent: false,
-    vibrate: sos ? SOS_VIBRATE : [200, 100, 200],
+    vibrate: sos ? SOS_VIBRATE : plock ? [500, 150, 500, 150, 500] : [200, 100, 200],
     timestamp: Number(d.ts) || Date.now(),
     data: { url: String(d.url || './'), kind: d.kind || 'info', alarmId: d.alarmId || null, lat: d.lat, lon: d.lon, test: !!d.test },
-    actions: sos ? [{ action: 'OPEN_SOS', title: 'Buka SOS' }, { action: 'ACK_SOS', title: 'Konfirmasi Aman' }] : [],
+    actions: sos ? [{ action: 'OPEN_SOS', title: 'Buka SOS' }, { action: 'ACK_SOS', title: 'Konfirmasi Aman' }]
+      : plock ? [{ action: 'PLOCK_CUTOFF', title: 'Matikan Mesin' }, { action: 'PLOCK_MAP', title: 'Buka Peta' }] : [],
   };
   // Dedup tag (A): app sedang terbuka (foreground) & notifikasi non-darurat => jangan tampilkan di bilah status (in-app toast cukup);
   // notifikasi dengan tag yang sama yang sudah tampil diganti, bukan ditumpuk.
@@ -102,6 +104,14 @@ self.addEventListener('notificationclick', (event) => {
       if (app) { app.postMessage({ type: 'sos-ack', payload: { alarmId: d.alarmId } }); return; }
       const u = new URL('./', self.registration.scope); u.searchParams.set('sos', '1'); u.searchParams.set('ack', '1'); if (d.alarmId) u.searchParams.set('alarm_id', d.alarmId);
       return self.clients.openWindow(u.href);
+    }
+    // Kunci Parkir Pintar: buka kendaraan (PLOCK_CUTOFF / badan notifikasi) atau peta (PLOCK_MAP). Pemutusan mesin TETAP lewat sidik jari/TOTP di aplikasi.
+    if (d.kind === 'parking_lock') {
+      const pu = new URL('./', self.registration.scope); pu.searchParams.set('parking', '1');
+      if (event.action === 'PLOCK_MAP') pu.searchParams.set('map', '1'); else pu.searchParams.set('engine', 'cutoff');
+      if (isFinite(d.lat) && d.lat !== null) pu.searchParams.set('lat', d.lat); if (isFinite(d.lon) && d.lon !== null) pu.searchParams.set('lon', d.lon);
+      if (app) { await app.focus(); app.postMessage({ type: 'parking-open', payload: { engine: event.action !== 'PLOCK_MAP', map: event.action === 'PLOCK_MAP', lat: d.lat, lon: d.lon } }); return; }
+      return self.clients.openWindow(pu.href);
     }
     // OPEN_SOS / ketuk badan notifikasi: buka jendela darurat /?sos=1 (index.html menampilkan layar merah + sirene)
     const u = new URL('./', self.registration.scope); u.searchParams.set('sos', '1');

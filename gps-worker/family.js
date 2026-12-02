@@ -19,6 +19,7 @@ import { fanout } from "./sos.js";
 
 const STAY_R = 35;                 // m: titik diam direset HANYA bila berpindah > 35 m
 const POOR_ACC = 100;              // m: akurasi lebih buruk = hanya heartbeat (posisi lama dipertahankan)
+const QUEUE_MAX_AGE_MS = 7 * 3600 * 1000;   // titik antrean offline Android (TTL 6 jam + selisih jam)
 const MOVE_KMH = 2;                // km/jam: di atas ini (akurasi baik) = bergerak
 const DEFAULT_STALE_SEC = 360;     // > 6 menit tanpa heartbeat = "Terakhir terlihat"
 
@@ -123,11 +124,21 @@ export function handleFamilyLocation(req, env, ctx) {
     const charging = b.charging === true ? 1 : b.charging === false ? 0 : null;
 
     const row = await env.DB.prepare("SELECT * FROM family_locations WHERE fid=? AND uid=?").bind(who.fid, who.uid).first();
+    // Titik antrean offline Android (queued:true): waktu fix = clientAt (waktu dicatat), bukan waktu server. Titik yang tidak lebih baru dari
+    // fix terakhir diabaikan agar posisi tidak mundur; titik > 7 jam / waktu tak masuk akal ditolak (klien membuang titik 400).
+    let at = now, replay = false;
+    if (b.queued === true) {
+      const c = Math.round(+b.clientAt);
+      if (!isNum(c) || c <= 0 || c > now + 60000) throw new HttpError(400, "bad_clientAt", "clientAt tidak valid");
+      if (now - c > QUEUE_MAX_AGE_MS) return reply(env, req, { ok: true, t: now, ignored: "too_old" });
+      if (row && row.fix_at && c <= row.fix_at) return reply(env, req, { ok: true, t: now, ignored: "stale" });
+      at = Math.min(c, now); replay = true;
+    }
     const places = await placesFor(env, who.fid);
     const poor = acc > POOR_ACC && row && isNum(row.lat);                      // akurasi buruk: hanya heartbeat, posisi lama dipertahankan
     const p = poor ? { lat: row.lat, lng: row.lng, acc: row.accuracy || 0, speed: 0 } : { lat, lng, acc, speed };
     const a = poor ? { still: isNum(row.still_lat) ? { lat: row.still_lat, lng: row.still_lng } : { lat: row.lat, lng: row.lng }, stayAt: row.stay_started_at || now, awayN: row.away_n || 0, movedAt: row.moved_at || 0, moving: false, place: row.place_id ? { id: row.place_id, name: row.place_name } : null }
-      : advance(row, p, now, places);
+      : advance(row, p, at, places);
     const mode = a.moving ? "bergerak" : "diam";
     await env.DB.prepare(`INSERT INTO family_locations(fid,uid,name,color,lat,lng,accuracy,speed_kmh,mode,battery,charging,still_lat,still_lng,stay_started_at,away_n,place_id,place_name,moved_at,fix_at,last_seen_at,sharing,src)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)
@@ -135,9 +146,9 @@ export function handleFamilyLocation(req, env, ctx) {
         battery=COALESCE(excluded.battery,battery), charging=COALESCE(excluded.charging,charging), still_lat=excluded.still_lat, still_lng=excluded.still_lng, stay_started_at=excluded.stay_started_at, away_n=excluded.away_n,
         place_id=excluded.place_id, place_name=excluded.place_name, moved_at=excluded.moved_at, fix_at=excluded.fix_at, last_seen_at=excluded.last_seen_at, sharing=1, src=excluded.src`)
       .bind(who.fid, who.uid, name, color, p.lat, p.lng, p.acc, poor ? 0 : speed, mode, battery, charging, a.still.lat, a.still.lng, a.stayAt, a.awayN, a.place ? a.place.id : null, a.place ? a.place.name : null,
-        a.movedAt || null, poor ? (row.fix_at || now) : now, now, cleanText(b.src, 8) || "app").run();
+        a.movedAt || null, poor ? (row.fix_at || at) : at, now, cleanText(b.src, 8) || "app").run();
     flushCache(who.fid);
-    return reply(env, req, { ok: true, t: now, mode, stayStartedAt: a.stayAt, place: a.place ? a.place.name : null, heartbeat: !!poor || b.heartbeat === true });
+    return reply(env, req, { ok: true, t: now, replay, mode, stayStartedAt: a.stayAt, place: a.place ? a.place.name : null, heartbeat: !!poor || b.heartbeat === true });
   });
 }
 

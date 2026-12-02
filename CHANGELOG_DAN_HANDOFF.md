@@ -31,3 +31,8 @@ Urutan yang disarankan, tiap modul utuh:
 6. Opsional: `requireInteraction` untuk `kind: 'parking_lock'` di `sw.js`.
 
 Catatan teknis: `sw.js` sudah menampilkan push `kind` non-SOS apa adanya dan membuka `url` dari payload, jadi alarm parkir muncul tanpa mengubah `sw.js`. FCM memakai channel `family_alerts` yang sudah ada.
+
+
+---
+## Pembaruan 4.2.3 — butir 1–6 di atas SELESAI (lihat `HANDOFF_MODUL2_PART2.md`)
+UI Kunci Parkir Pintar + deep link, preset 1-tap Buku Kas (form Kas asli + komponen React), ringkasan mingguan/bulanan (komponen React), `clientAt` antrean offline di `family.js`, `requireInteraction` parking_lock + perbaikan rute klik notifikasi di `sw.js`, dark mode/touch target/emoji→SVG. Satu-satunya yang masih terbuka: kartu ringkasan untuk form Kas `index.html`.
