@@ -423,13 +423,13 @@ export async function refreshState(env, force) {
         rawAt = Date.now();
         try { await kvSet(env, "iopgps_raw", { at: Date.now(), device: JSON.stringify(_raw).slice(0, 6000).replace(/("(?:token|password|pwd|secret)[^"]*"\s*:\s*)"[^"]*"/gi, '$1"***"') }); } catch (e) { /* abaikan */ }
       }
-      await kvSet(env, "iop_state", state);
+      memState = state;                                // data portal sudah sah: simpan di memori DULU, apa pun nasib D1 di bawah ini
+      try { await kvSet(env, "iop_state", state); } catch (e) { console.error("iop kvSet state", e && e.message); }
       if (state.lat !== null && state.online) {      // titik riwayat hanya dari data segar
         const t = state.gpsMs || state.serverMs || Date.now();
-        await env.DB.prepare("INSERT OR IGNORE INTO positions(t,lat,lon,speed,heading,up) VALUES(?,?,?,?,?,?)").bind(t, state.lat, state.lng, state.speed, state.heading, Date.now()).run().catch(() => {});
-        await logTrackPoint(env, state);                 // device_track_logs: + ACC, satelit, GSM (riwayat harian & playback)
+        try { await env.DB.prepare("INSERT OR IGNORE INTO positions(t,lat,lon,speed,heading,up) VALUES(?,?,?,?,?,?)").bind(t, state.lat, state.lng, state.speed, state.heading, Date.now()).run(); } catch (e) { /* riwayat opsional */ }
+        try { await logTrackPoint(env, state); } catch (e) { console.error("iop logTrackPoint", e && e.message); }      // device_track_logs: + ACC, satelit, GSM (riwayat harian & playback)
       }
-      memState = state;
       await edgePut(STATE_CACHE_URL, state, STATE_TTL / 1000);
       return state;
     } finally { inflightState = null; }
@@ -450,7 +450,7 @@ export async function readMileage(env, force) {
 }
 async function relayInfo(env, st) {
   if (st && st.relayCut !== null && st.relayCut !== undefined) return { cut: !!st.relayCut, source: "device" };
-  const last = await kvGet(env, "iop_relay");
+  const last = await kvGet(env, "iop_relay").catch(() => null);
   return last ? { cut: !!last.cut, source: "lastCommand", at: last.at } : { cut: false, source: "default" };   // belum ada perintah tercatat: anggap normal (bukan "belum diketahui")
 }
 
@@ -522,6 +522,7 @@ export async function pollAlarms(env) {
   const j = await iopFetch(env, `/rest/device/statistics/alarm/detail/v2?needCount=true&imei=${imei}&currentPage=1&pageSize=20&lang=id&source=25`);
   const fresh = []; let parking = null, ack = null;
   for (const r of rowsOf(j).slice(0, 20)) {
+    if (!r || typeof r !== "object") continue;                        // payload portal tak terduga (null / string): lewati
     const type = normType(pick(r, ["alarmTypeId", "alarmType", "alarmTypeID", "typeId", "type"])), pname = cleanText(pick(r, ["alarmTypeName", "alarmName", "typeName"]) || ALARM_LABELS[type] || ("Alarm " + type), 80);
     if (kindOfType(env, type) === "theft" && parking === null) parking = await parkingActive(env);
     const c = classify(env, type, pname, parking), name = cleanText(c.label, 80);
@@ -538,8 +539,13 @@ export async function pollAlarms(env) {
       if (!ack) ack = await getVehicleAck(env);
       suppress = vehicleSuppressReason(env, { id, alarmMs: alarmMsRaw }, now, ack);
     }
-    const ins = await env.DB.prepare("INSERT OR IGNORE INTO processed_alarms(alarm_id,imei,type,name,alarm_ms,gps_ms,lat,lng,address,emergency,dismissed_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
-      .bind(id, imei, type, name, alarmMs, gpsMs, validLat(lat) ? lat : null, validLng(lng) ? lng : null, addr, c.emergency, suppress ? now : null, now).run();
+    let ins = null;
+    try {
+      ins = await env.DB.prepare("INSERT OR IGNORE INTO processed_alarms(alarm_id,imei,type,name,alarm_ms,gps_ms,lat,lng,address,emergency,dismissed_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(id, imei, type, name, alarmMs, gpsMs, validLat(lat) ? lat : null, validLng(lng) ? lng : null, addr, c.emergency ? 1 : 0, suppress ? now : null, now).run();
+    } catch (e) {                                                      // satu baris gagal ditulis tidak menghentikan baris lain; id dilepas agar dicoba lagi pada polling berikutnya
+      console.error("iop insert alarm", id, e && e.message); seenAlarm.delete(id); continue;
+    }
     if ((type === "141" || type === "142") && ins && ins.meta && ins.meta.changes > 0) await confirmCommandByAlarm(env, type === "141").catch(() => {});
     const isNew = !!(ins && ins.meta && ins.meta.changes > 0);
     if (suppress && isNew) console.log("iop alarm ditahan", JSON.stringify({ id, type, why: suppress }));
@@ -626,7 +632,7 @@ async function notifyAlarm(env, a, opt) {
     let why = vehicleSuppressReason(env, { id: a.id, alarmMs: a.alarmMs }, now, await getVehicleAck(env));
     if (!why && !(await claimVehicleCooldown(env, a.kind || a.type, a.id, now))) why = "cooldown";
     if (why) {
-      await env.DB.prepare("UPDATE processed_alarms SET dismissed_at=? WHERE alarm_id=? AND dismissed_at IS NULL").bind(now, String(a.id).slice(0, 80)).run().catch(() => {});
+      try { await env.DB.prepare("UPDATE processed_alarms SET dismissed_at=? WHERE alarm_id=? AND dismissed_at IS NULL").bind(now, String(a.id).slice(0, 80)).run(); } catch (e) { /* abaikan */ }
       alarmMem.emg = null;
       console.log("iop sos ditahan", JSON.stringify({ id: a.id, kind: a.kind, why }));
       return { id: a.id, emergency: true, at: now, suppressed: why };
@@ -666,12 +672,16 @@ export async function dismissEmergency(env, id, by) {
 }
 // HANYA alarm hardware GPS tracker: SOS tombol HP (type HP_SOS) tidak pernah ikut status/notifikasi kendaraan.
 async function activeEmergencies(env) {
-  const r = await env.DB.prepare("SELECT alarm_id,type,name,alarm_ms,lat,lng,address FROM processed_alarms WHERE emergency=1 AND dismissed_at IS NULL AND type <> 'HP_SOS' AND alarm_ms > ? ORDER BY alarm_ms DESC LIMIT 5").bind(Date.now() - sosActiveTtlMs(env)).all();
-  return r.results || [];
+  try {
+    const r = await env.DB.prepare("SELECT alarm_id,type,name,alarm_ms,lat,lng,address FROM processed_alarms WHERE emergency=1 AND dismissed_at IS NULL AND type <> 'HP_SOS' AND alarm_ms > ? ORDER BY alarm_ms DESC LIMIT 5").bind(Date.now() - sosActiveTtlMs(env)).all();
+    return (r && r.results) || [];
+  } catch (e) { console.error("iop activeEmergencies", e && e.message); return []; }      // D1 bermasalah TIDAK boleh menggagalkan posisi/status tracker
 }
 async function recentAlarms(env, limit) {
-  const r = await env.DB.prepare("SELECT alarm_id,type,name,alarm_ms,gps_ms,lat,lng,address,emergency,dismissed_at FROM processed_alarms ORDER BY alarm_ms DESC LIMIT ?").bind(Math.max(1, Math.min(50, limit | 0 || 20))).all();
-  return r.results || [];
+  try {
+    const r = await env.DB.prepare("SELECT alarm_id,type,name,alarm_ms,gps_ms,lat,lng,address,emergency,dismissed_at FROM processed_alarms ORDER BY alarm_ms DESC LIMIT ?").bind(Math.max(1, Math.min(50, limit | 0 || 20))).all();
+    return (r && r.results) || [];
+  } catch (e) { console.error("iop recentAlarms", e && e.message); return []; }
 }
 
 // ---------- kontrol tambahan: sensor, zona aman (geofence kendaraan) ----------
@@ -952,7 +962,7 @@ async function wrap(req, env, write, fn) {
   } catch (e) {
     if (e instanceof HttpError) return reply(env, req, { ok: false, code: e.code, error: e.message }, e.status);
     if (e && e.httpStatus) { if (e.httpStatus >= 500) console.error("iop route", e.code, e.error); return reply(env, req, { ok: false, code: e.code, error: safeMsg(e, owner), ...(e.speed !== undefined ? { speed: e.speed } : {}) }, e.httpStatus); }
-    console.error("iop route", e && e.message);
+    console.error("iop route", new URL(req.url).pathname, e && e.name, e && e.message, String((e && e.stack) || "").split("\n").slice(0, 3).join(" | ").slice(0, 300));
     return reply(env, req, { ok: false, error: "gagal memproses" }, 500);
   }
 }
@@ -971,7 +981,7 @@ async function wrapLight(req, env, fn) {
   } catch (e) {
     if (e instanceof HttpError) return reply(env, req, { ok: false, code: e.code, error: e.message }, e.status);
     if (e && e.httpStatus) return reply(env, req, { ok: false, code: e.code, error: safeMsg(e, owner) }, e.httpStatus);
-    console.error("iop light", e && e.message);
+    console.error("iop light", e && e.name, e && e.message, String((e && e.stack) || "").split("\n").slice(0, 3).join(" | ").slice(0, 300));
     return reply(env, req, { ok: false, error: "gagal memproses" }, 500);
   }
 }
@@ -982,12 +992,12 @@ const aliasCheck = (u) => { const d = u.searchParams.get("device"); if (d && d !
 const readJson = async (req) => { const t = await req.text(); if (t.length > 4000) throw fail(413, "terlalu besar", "too_big"); try { return JSON.parse(t || "{}"); } catch (e) { throw fail(400, "JSON rusak", "bad_json"); } };
 
 async function buildStatus(env, who, fresh) {
-  let st = await kvGet(env, "iop_state"), err = null;
-  if (fresh || !st || Date.now() - st.at > 45000) { try { st = await refreshState(env, !!fresh); } catch (e) { err = e; if (!st) throw e; } }
+  let st = await kvGet(env, "iop_state").catch(() => null), err = null;
+  if (fresh || !st || Date.now() - (Number(st.at) || 0) > 45000) { try { st = await refreshState(env, !!fresh); } catch (e) { err = e; if (!st) throw e; } }
   st = enforceFreshness(st, Date.now(), statusLimit(env));       // data tersimpan ikut menua: tracker mati tidak pernah tampil bergerak
   const ml = await readMileage(env, false).catch(() => null);
-  const still = await kvGet(env, "trk_stationary");
-  const health = (await kvGet(env, "iopgps_health")) || { ok: true };
+  const still = await kvGet(env, "trk_stationary").catch(() => null);
+  const health = (await kvGet(env, "iopgps_health").catch(() => null)) || { ok: true };
   const park = await kvGet(env, "iop_parking").catch(() => null);
   const ctl = await readCtl(env);
   return {
@@ -1325,12 +1335,12 @@ export async function handleIop(req, env, ctx) {
 export async function handleCompat(req, env, ctx, path) {
   return wrap(req, env, false, async (who, u) => {
     const fresh = u.searchParams.get("fresh") === "1";
-    let st = await kvGet(env, "iop_state"), posErr = null;
-    if (fresh || !st || Date.now() - st.at > 45000) { try { st = await refreshState(env, !!fresh); } catch (e) { posErr = e; } }
+    let st = await kvGet(env, "iop_state").catch(() => null), posErr = null;
+    if (fresh || !st || Date.now() - (Number(st.at) || 0) > 45000) { try { st = await refreshState(env, !!fresh); } catch (e) { posErr = e; } }
     if (st) st = enforceFreshness(st, Date.now(), statusLimit(env));       // tracker mati => offline, kecepatan 0, tidak bergerak
-    const emg = await activeEmergencies(env), rows = await recentAlarms(env, 40);
+    const emg = await activeEmergencies(env), rows = await recentAlarms(env, 40);      // keduanya tahan galat D1 (mengembalikan [])
     const relay = await relayInfo(env, st);
-    const still = await kvGet(env, "trk_stationary");
+    const still = await kvGet(env, "trk_stationary").catch(() => null);
     const alarmRows = rows.map((a) => ({ id: a.alarm_id, typeId: Number(a.type) || 0, desc: a.name, name: a.name, sendMs: a.alarm_ms, gpsMs: a.gps_ms, lat: a.lat, lon: a.lng, speed: 0, emergency: !!a.emergency }));
     const pos = st ? {
       ok: true, source: "iopgps", fetchedAt: new Date(st.at).toISOString(), name: unitName(env), lat: st.lat, lon: st.lng, speed: st.speed, heading: st.heading,
