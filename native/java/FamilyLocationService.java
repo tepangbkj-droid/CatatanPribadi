@@ -648,12 +648,19 @@ public class FamilyLocationService extends Service implements LocationListener {
             JSONObject j = new JSONObject(sc.hasNext() ? sc.next() : "{}"); c.disconnect();
             JSONObject f = j.optJSONObject("fields"); if (f == null) return;
             String status = sv(f, "status"), alarmId = sv(f, "alarmId");
-            if ("CLEARED".equals(status)) { if (SosAlarm.isActive()) SosAlarm.stopAll(this); return; }
+            if ("CLEARED".equals(status) || "RESOLVED".equals(status)) {      // v4.2.6: Worker menulis RESOLVED; ingat id yang di-ack supaya FCM/polling terlambat tidak membunyikan ulang
+                long ackAt = 0; try { ackAt = Long.parseLong(f.has("ackedAt") ? f.getJSONObject("ackedAt").optString("integerValue", "0") : "0"); } catch (Exception ignored) {}
+                SosAlarm.markAcked(this, alarmId, ackAt);
+                if (SosAlarm.isActive()) SosAlarm.stopAll(this);
+                return;
+            }
             long alarmMs = 0; try { alarmMs = Long.parseLong(f.has("alarmMs") ? f.getJSONObject("alarmMs").optString("integerValue", "0") : "0"); } catch (Exception ignored) {}
             if (!"ACTIVE".equals(status) || alarmId.isEmpty() || now - alarmMs > 10 * 60_000L) return;
             if (alarmId.equals(p.getString("lastSosId", ""))) return;
             java.util.HashMap<String, String> d = new java.util.HashMap<>();
-            for (String k : new String[]{ "alarmId", "source", "kind", "title", "body", "name", "lat", "lng", "address" }) d.put(k, sv(f, k));
+            for (String k : new String[]{ "alarmId", "source", "sourceType", "senderUid", "senderId", "senderDeviceId", "kind", "title", "body", "name", "lat", "lng", "address" }) d.put(k, sv(f, k));
+            d.put("alarmMs", String.valueOf(alarmMs));
+            if (SosAlarm.isOwnSos(this, d)) return;            // v4.2.6: SOS HP milik sendiri tidak membunyikan alarm penerima
             d.put("tag", "sos-" + alarmId);
             AppMessagingService.fireSos(this, d);
         } catch (Exception ignored) {}

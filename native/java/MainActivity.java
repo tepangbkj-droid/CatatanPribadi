@@ -52,7 +52,7 @@ public class MainActivity extends BridgeActivity implements ModifiedMainActivity
             else getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON | android.view.WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             final boolean ack = "1".equals(in.getStringExtra("ack"));
-            if (ack) SosAlarm.stopAll(this);
+            if (ack) { SosAlarm.markAcked(this, in.getStringExtra("alarmId"), System.currentTimeMillis()); SosAlarm.stopAll(this); }
             String base = getBridge().getServerUrl();
             if (base == null || base.isEmpty()) return;
             Uri.Builder b = Uri.parse(base).buildUpon().clearQuery().appendQueryParameter("sos", "1");
