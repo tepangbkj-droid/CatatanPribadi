@@ -39,7 +39,7 @@ export function sosTelegramMessage(env, ev) {
   const row = [{ text: "✅ Konfirmasi Aman", callback_data: ("ack:" + String(ev.id)).slice(0, 62) }];
   if (pos) row.push({ text: "🗺️ Buka Peta", url: link });
   buttons.push(row);
-  if (o) buttons.push([{ text: "📱 Buka Aplikasi", url: `${o}/?sos=1&ack=0&alarm_id=${encodeURIComponent(ev.id)}` }]);
+  if (o) buttons.push([{ text: "📱 Buka Aplikasi", url: `${o}/?sos=1&ack=0&alarm_id=${encodeURIComponent(ev.id)}&source=${encodeURIComponent(ev.source || "")}` }]);
   return { text: lines.join("\n"), buttons };
 }
 
@@ -51,7 +51,7 @@ export async function fanout(env, ev, opt) {
   const title = (ev.test ? "🧪 UJI — " : "") + (ev.title || "🆘 SOS DARURAT"), body = `Sumber: ${ev.source === "HP_KELUARGA" ? sourceText(ev) : (SOURCE_LABEL[ev.source] || ev.source)} • ${wib(env, ev.alarmMs).slice(11, 16)}${ev.addr ? "\n" + ev.addr : ""}`;
   const stype = sourceTypeOf(ev), isHp = stype === "family_hp", senderUid = isHp && ev.senderId ? String(ev.senderId) : "", senderDeviceId = isHp && ev.senderDeviceId ? String(ev.senderDeviceId).slice(0, 80) : "";
   const tag = (ev.test ? "sos-test-" : "sos-") + ev.id;
-  const url = `./?sos=1&sos_alert=1&alarm_id=${encodeURIComponent(ev.id)}${ev.test ? "&test=1" : ""}${pos ? `&lat=${ev.lat}&lon=${ev.lng}` : ""}`;
+  const url = `./?sos=1&sos_alert=1&alarm_id=${encodeURIComponent(ev.id)}&source=${encodeURIComponent(ev.source || "")}${ev.test ? "&test=1" : ""}${pos ? `&lat=${ev.lat}&lon=${ev.lng}` : ""}`;
   const jobs = {
     telegram: telegram(env, msg.text, { html: true, buttons: msg.buttons, detail: true }),
     web: (() => { const pl = { kind: "sos", sosKind: sosOrigin(ev), sourceType: stype, senderUid, senderDeviceId, title, body, lat: pos ? ev.lat : null, lon: pos ? ev.lng : null, ts: ev.alarmMs, tag, url, alarmId: ev.id, test: !!ev.test, source: ev.source }, o = { urgency: "high", ttl: 6 * 3600 }; if (opt.email) return pushEmail(env, opt.email, pl, o); return isHp && (opt.excludeEmail || opt.excludeEndpoint) ? pushExcept(env, { email: opt.excludeEmail, endpoint: opt.excludeEndpoint }, pl, o) : pushAll(env, pl, o); })(),
