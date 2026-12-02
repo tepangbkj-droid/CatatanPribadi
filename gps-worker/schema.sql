@@ -44,6 +44,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at DESC);
 -- Daftar "Tempat" disalin dari Firestore (oleh aplikasi) agar cron bisa menjalankan geofence untuk GPS tracker.
 CREATE TABLE IF NOT EXISTS places (
   fid TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, icon TEXT, lat REAL NOT NULL, lng REAL NOT NULL, radius INTEGER NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,   -- v4.2.5 (migrasi 0011): 0 = lingkaran dinonaktifkan. DB lama: ALTER TABLE places ADD COLUMN active INTEGER NOT NULL DEFAULT 1;
   PRIMARY KEY (fid, id)
 );
 
@@ -116,3 +117,7 @@ CREATE TABLE IF NOT EXISTS bukukas_presets (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_bk_presets_fid ON bukukas_presets(fid, sort_order, use_count DESC);
+
+-- v4.2.5 (migrasi 0011): state geofence real-time di server (anti-spam). entity_id = "u:<uid>" (HP keluarga) atau "gps-tracker" (motor).
+CREATE TABLE IF NOT EXISTS geofence_state (fid TEXT NOT NULL, entity_id TEXT NOT NULL, geofence_id TEXT NOT NULL, entity_kind TEXT, entity_name TEXT, inside INTEGER NOT NULL, cand INTEGER, cand_n INTEGER NOT NULL DEFAULT 0, cand_since INTEGER NOT NULL DEFAULT 0, last_change_at INTEGER NOT NULL DEFAULT 0, last_exit_alert_at INTEGER NOT NULL DEFAULT 0, last_enter_alert_at INTEGER NOT NULL DEFAULT 0, last_alert_at INTEGER NOT NULL DEFAULT 0, last_lat REAL, last_lng REAL, updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (fid, entity_id, geofence_id));
+CREATE INDEX IF NOT EXISTS idx_gfs_entity ON geofence_state(fid, entity_id);

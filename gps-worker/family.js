@@ -9,6 +9,8 @@
 //   POST /api/family/sos/ack        "Konfirmasi Aman": anggota mana pun menutup alarm kendaraan untuk seluruh keluarga (audit security_audit_logs).
 //   POST /api/family/ping-location  Tombol "Minta Update": push FCM prioritas tinggi (data-only) membangunkan HP target.
 //   familyTick(env)                 Cron: bangunkan (ping) anggota yang senyap > 6 menit (maks 1x / 15 menit / orang).
+// v4.2.5: tiap titik GPS baru di POST /api/family/location LANGSUNG dicek terhadap seluruh lingkaran geofence aktif keluarga itu di D1
+//         (geo.js evaluateGeofences, lewat ctx.waitUntil agar respons cepat). Keluar/tiba -> Telegram + Web Push + FCM dari Worker, tanpa PWA terbuka.
 // Autentikasi: Authorization: Bearer <Firebase ID token> + X-Family: <familyId> (requireMember: tanda tangan RS256, iss/aud, keanggotaan
 // dibaca dengan token pengguna sendiri). Batas laju HANYA di memori (tanpa tulis D1) supaya kuota Free Plan hemat.
 // Biaya D1 per laporan: 1 baca (tempat, di-cache 5 menit/keluarga) + 1 baca baris + 1 tulis. Per GET: 1 baca (di-cache 5 dtk/keluarga).
@@ -16,6 +18,7 @@
 import { reply, corsFor, SEC_HEADERS, originOk, rateLimitMem, clientIp, requireMember, HttpError, UID_RE, cleanText, validLat, validLng, isNum, haversineM, securityAudit } from "./security.js";
 import { fcmReady, sendToMember, clearActiveSos, saveToken } from "./fcm.js";
 import { fanout } from "./sos.js";
+import { evaluateGeofences } from "./geo.js";
 
 const STAY_R = 35;                 // m: titik diam direset HANYA bila berpindah > 35 m
 const POOR_ACC = 100;              // m: akurasi lebih buruk = hanya heartbeat (posisi lama dipertahankan)
@@ -148,7 +151,14 @@ export function handleFamilyLocation(req, env, ctx) {
       .bind(who.fid, who.uid, name, color, p.lat, p.lng, p.acc, poor ? 0 : speed, mode, battery, charging, a.still.lat, a.still.lng, a.stayAt, a.awayN, a.place ? a.place.id : null, a.place ? a.place.name : null,
         a.movedAt || null, poor ? (row.fix_at || at) : at, now, cleanText(b.src, 8) || "app").run();
     flushCache(who.fid);
-    return reply(env, req, { ok: true, t: now, replay, mode, stayStartedAt: a.stayAt, place: a.place ? a.place.name : null, heartbeat: !!poor || b.heartbeat === true });
+    // Geofence real-time di server: hanya fix segar & akurat (bukan heartbeat berakurasi buruk, bukan titik antrean offline yang sudah basi > 3 menit).
+    let geofence = null;
+    if (!poor && acc <= 100 && now - at <= 180000) {
+      const gj = evaluateGeofences(env, { fid: who.fid, entityId: "u:" + who.uid, kind: "family", uid: who.uid, email: who.email || "", name, lat, lng, acc, at })
+        .catch((e) => console.error("family geofence", e && e.message));
+      if (ctx && ctx.waitUntil) { ctx.waitUntil(gj); geofence = "queued"; } else { const r = await gj; geofence = r ? { checked: r.checked, events: r.events.length } : null; }
+    }
+    return reply(env, req, { ok: true, t: now, replay, geofence, mode, stayStartedAt: a.stayAt, place: a.place ? a.place.name : null, heartbeat: !!poor || b.heartbeat === true });
   });
 }
 

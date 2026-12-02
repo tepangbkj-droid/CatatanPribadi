@@ -1,7 +1,7 @@
 // =====================================================================================
 // parkinglock.js — Kunci Parkir Pintar (Virtual Parking Lock) untuk motor GS10G.
 //  * Saklar di panel kendaraan (GET/POST /api/device/parking-lock, rute dipasang di iopgps.js).
-//  * Cron (smartTick, tiap menit): saat saklar ON dan mesin (ACC) mati, titik parkir dikunci setelah posisi stabil.
+//  * Cron (iopTick -> parkingLockTick, tiap menit, tepat setelah posisi segar ditarik; sebelum v4.2.5 lewat smartTick): saat saklar ON dan mesin (ACC) mati, titik parkir dikunci setelah posisi stabil.
 //    Bila motor bergeser > radius (default 15 m) -> peringatan prioritas tinggi: Web Push (VAPID) + FCM native + Telegram,
 //    lengkap tombol cepat Engine Cut-Off. Pemutusan mesin TIDAK dijalankan dari Telegram; tombol membuka aplikasi
 //    dan tetap melewati gerbang sidik jari/TOTP yang sudah ada (/api/device/command).
@@ -42,7 +42,8 @@ export async function setLock(env, who, action, radius) {
   return publicLock(n);
 }
 
-async function dispatch(env, st, dist, seq, fids) {
+async function dispatch(env, st, dist, seq, fidsIn) {
+  const fids = typeof fidsIn === "function" ? await Promise.resolve(fidsIn()).catch(() => []) : fidsIn;   // fungsi = dibaca malas, hanya saat benar-benar mengirim
   const lat = Number(st.lat), lng = Number(st.lng), d = Math.round(dist);
   const title = seq > 1 ? "KUNCI PARKIR: motor masih bergeser" : "KUNCI PARKIR: motor bergeser";
   const body = `Mesin mati, tetapi motor berpindah ±${d} m dari titik parkir. Segera cek.`;
@@ -55,7 +56,7 @@ async function dispatch(env, st, dist, seq, fids) {
   const jobs = {
     web: pushAll(env, { kind: "parking_lock", title, body, lat, lon: lng, ts: Date.now(), tag, url, alarmId: id, actions: ["engine_cutoff", "open_map"] }, { urgency: "high", ttl: 3600 }),
     tg: telegram(env, text, { buttons, detail: true }),
-    fcm: fcmReady(env) ? Promise.all((fids || []).slice(0, 20).map((fid) => broadcast(env, fid, { type: "PARKING_LOCK", category: "PARKING_LOCK", source: "GPS_GS10G", title, body, lat: String(lat), lng: String(lng), at: Date.now(), tag, alarmId: id },
+    fcm: fcmReady(env) ? Promise.all((Array.isArray(fids) ? fids : []).slice(0, 20).map((fid) => broadcast(env, fid, { type: "PARKING_LOCK", category: "PARKING_LOCK", source: "GPS_GS10G", title, body, lat: String(lat), lng: String(lng), at: Date.now(), tag, alarmId: id },
       { ttl: 1800, notification: { title, body }, channel: "family_alerts", tag }).catch(() => null))) : Promise.resolve([]),
   };
   const keys = Object.keys(jobs), rs = await Promise.allSettled(keys.map((k) => jobs[k])), out = {};
@@ -89,7 +90,8 @@ export async function parkingLockTick(env, st, fids) {
   n.lastDistM = Math.round(dist);
   if (dist <= radius) { n.breach = 0; await kvSet(env, KEY, n); return; }
   n.breach = (n.breach || 0) + 1;
-  if (n.breach >= CONFIRM_TICKS && (n.alerts || 0) < MAX_ALERTS && now - (n.lastAlertAt || 0) >= COOLDOWN_MS) {
+  const far = dist >= Math.max(radius * 3, 60);                                  // jelas bukan jitter GPS (diderek / diangkut): tidak perlu menunggu tick ke-2
+  if ((n.breach >= CONFIRM_TICKS || far) && (n.alerts || 0) < MAX_ALERTS && now - (n.lastAlertAt || 0) >= COOLDOWN_MS) {
     n.alerts = (n.alerts || 0) + 1; n.lastAlertAt = now;
     await kvSet(env, KEY, n);                                                     // simpan dulu agar tick paralel tidak mengirim ganda
     await dispatch(env, st, dist, n.alerts, fids).catch((e) => console.error("parkinglock dispatch", e && e.message));

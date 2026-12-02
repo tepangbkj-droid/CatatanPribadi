@@ -48,7 +48,7 @@ import { handleSnapRoads } from "./snap.js";
 import { handleTelegramWebhook, handleTelegramSetup } from "./telegram.js";
 import { withFirebaseEnv, fcmDiagnose, serviceAccount } from "./fcm.js";
 import { handleIop, handleCompat, iopTick, iopPrimary } from "./iopgps.js";
-import { handlePlacesSync, handleNotify, handlePing, trackerTick, pruneOld, decoratePos, telegramHealth, telegramConfig } from "./geo.js";
+import { handlePlacesSync, handleGeofenceStatus, handleNotify, handlePing, trackerTick, pruneOld, decoratePos, telegramHealth, telegramConfig } from "./geo.js";
 import { smartTick, pollingThrottled } from "./smart.js";
 import { handleNotifyTransaction, handleParseReceipt, handleBriefing, handleMaintenance, handlePresets, handlePresetUse } from "./bukukas.js";
 import { refreshState } from "./iopgps.js";
@@ -615,6 +615,7 @@ export default {
     if (path === "/api/bukukas/presets/use") return handlePresetUse(req, env, ctx);           // Modul 2: catat pemakaian preset
     if (path === "/api/snap-roads") return handleSnapRoads(req, env, ctx);
     if (path === "/api/places/sync") return handlePlacesSync(req, env, ctx);
+    if (path === "/api/geofence/status") return handleGeofenceStatus(req, env, ctx);               // v4.2.5: lingkaran aktif di D1 + status inside/outside
     if (path === "/api/notify") return handleNotify(req, env, ctx);
     if (path === "/api/ping") return handlePing(req, env, ctx);
     if (path === "/api/family/location") return handleFamilyLocation(req, env, ctx);

@@ -18,11 +18,11 @@
 // =====================================================================================
 import { authenticate, totpAttempt, kvGet, kvSet, pushAll, pushEmail, pushNativeSos, audioUpload, audioList } from "./index.js";
 import { reply, corsFor, SEC_HEADERS, originOk, rateLimit, rateLimitMem, clientIp, audit, securityAudit, assertNotBlocked, recordFailure, clearFailures, HttpError, cleanText, validLat, validLng, isNum, FID_RE } from "./security.js";
-import { telegram, telegramConfig, telegramHealth } from "./geo.js";
+import { telegram, telegramConfig, telegramHealth, vehicleGeofenceTick } from "./geo.js";
 import { fanout, SOURCE_LABEL } from "./sos.js";
 import { fcmReady, broadcast, clearActiveSos } from "./fcm.js";
 import { replayGuard } from "./replay.js";
-import { getLock, setLock } from "./parkinglock.js";
+import { getLock, setLock, parkingLockTick } from "./parkinglock.js";
 import { bioStatus, bioRegisterOptions, bioRegisterVerify, bioChallenge, bioDelete, bioVerifyAssertion } from "./biometric.js";
 import { rangeFromParams, dayStartMs, distM, parsePortalTrack, mergePoints, summarize, downsample, logTrackPoint, dbPoints, kmFromDb, dailyKm, pruneTrack } from "./track.js";
 
@@ -767,6 +767,13 @@ export async function iopTick(env) {
     await autoParkTick(env, tickState).catch((e) => console.error("iop autopark", e && e.message));    // dulu: agar safeZoneTick memakai status parkir terbaru
     await safeZoneTick(env, tickState).catch((e) => console.error("iop safezone", e && e.message));
     await voltageTick(env, tickState).catch((e) => console.error("iop voltage", e && e.message));
+    // v4.2.5 REAL-TIME: begitu posisi segar ditarik dari IOPGPS, langsung evaluasi (1) lingkaran geofence aktif keluarga (inside->outside = Telegram + Web Push + FCM
+    // dari Worker) dan (2) radius Kunci Parkir Pintar. Berjalan paralel; satu gagal tidak menahan yang lain. Kunci Parkir dipindah dari smartTick ke sini
+    // supaya memakai titik yang sama persis dengan yang baru ditarik (bukan salinan cache) dan tidak terhitung dua kali per menit.
+    await Promise.all([
+      vehicleGeofenceTick(env, tickState).catch((e) => console.error("iop geofence", e && e.message)),
+      parkingLockTick(env, tickState, () => familyFids(env)).catch((e) => console.error("iop parkinglock", e && e.message)),
+    ]);
   }
   await alarmCheck(env, {}).catch((e) => console.error("iop alarms", e && e.error));
   if (new Date().getUTCMinutes() % 5 === 0) await readMileage(env, true).catch(() => {});
