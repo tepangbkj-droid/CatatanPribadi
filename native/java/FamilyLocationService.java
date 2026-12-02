@@ -63,7 +63,9 @@ public class FamilyLocationService extends Service implements LocationListener {
     static final String ACTION_FUSED = "id.bukukas.app.FUSED";
     static final String ACTION_PING = "id.bukukas.app.PING";
     static final String ACTION_HEARTBEAT = "id.bukukas.app.HEARTBEAT";
-    private static final String CH = "family_loc";
+    private static final String CH = "family_loc_silent";          // v4.2.8: channel baru IMPORTANCE_MIN (importance channel lama tidak bisa diturunkan setelah dibuat)
+    private static final String CH_OLD = "family_loc";
+    private Notification fgNotif;                                  // dibangun SEKALI, dipakai ulang di setiap startForeground()
     private static final int NID = 4412;
     private static final long JS_ALIVE_MS = 90_000, HEARTBEAT_MS = 180_000, WK_MOVING_MS = 15_000, WK_IDLE_MS = 180_000;
     private static final double POST_MOVE_KMH = 2;
@@ -155,19 +157,36 @@ public class FamilyLocationService extends Service implements LocationListener {
             || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
+    /**
+     * v4.2.8 (fix notifikasi berulang): setiap update lokasi memanggil startForegroundService() -> onStartCommand() -> startFg().
+     * Dulu notifikasi dibangun ulang & channel IMPORTANCE_LOW tiap kali, sehingga banner "Lokasimu dibagikan ke keluarga" muncul terus.
+     * Sekarang: channel khusus IMPORTANCE_MIN (tanpa suara/getar/badge), notifikasi dibangun SEKALI (setOnlyAlertOnce+setSilent+setOngoing),
+     * tidak pernah memanggil nm.notify(); startForeground() dengan objek yang sama tetap dipanggil agar kontrak startForegroundService() terpenuhi
+     * (OS tidak menganggapnya notifikasi baru, jadi tidak ada alert/pop-up).
+     */
     private void startFg() {
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CH) == null) {
-            NotificationChannel ch = new NotificationChannel(CH, "Berbagi lokasi keluarga", NotificationManager.IMPORTANCE_LOW);
-            nm.createNotificationChannel(ch);
+        if (fgNotif == null) {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26 && nm != null) {
+                try { if (nm.getNotificationChannel(CH_OLD) != null) nm.deleteNotificationChannel(CH_OLD); } catch (Exception ignored) {}
+                if (nm.getNotificationChannel(CH) == null) {
+                    NotificationChannel ch = new NotificationChannel(CH, "Berbagi lokasi keluarga (senyap)", NotificationManager.IMPORTANCE_MIN);
+                    ch.setDescription("Penanda senyap bahwa lokasi sedang dibagikan. Tidak berbunyi dan tidak muncul sebagai pop-up.");
+                    ch.setSound(null, null); ch.enableVibration(false); ch.enableLights(false);
+                    ch.setShowBadge(false); ch.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
+                    nm.createNotificationChannel(ch);
+                }
+            }
+            Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
+            PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            fgNotif = new NotificationCompat.Builder(this, CH).setSmallIcon(getApplicationInfo().icon)
+                .setContentTitle("Buku Kas — berbagi lokasi").setContentText("Lokasimu dibagikan ke keluarga.")
+                .setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setShowWhen(false)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE).setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setPriority(NotificationCompat.PRIORITY_MIN).setContentIntent(pi).build();
         }
-        Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
-        PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification n = new NotificationCompat.Builder(this, CH).setSmallIcon(getApplicationInfo().icon)
-            .setContentTitle("Buku Kas — berbagi lokasi").setContentText("Lokasimu dibagikan ke keluarga.")
-            .setOngoing(true).setContentIntent(pi).setPriority(NotificationCompat.PRIORITY_LOW).build();
-        if (Build.VERSION.SDK_INT >= 29) startForeground(NID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
-        else startForeground(NID, n);
+        if (Build.VERSION.SDK_INT >= 29) startForeground(NID, fgNotif, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+        else startForeground(NID, fgNotif);
     }
 
     // ====================== permintaan lokasi (Fused + PendingIntent) ======================

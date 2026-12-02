@@ -7,7 +7,7 @@
 // Data transaksi tetap diambil langsung dari Firebase saat online.
 //
 // Setiap rilis: naikkan VERSION di sini DAN APP_VERSION di index.html.
-const VERSION = '4.2.6';
+const VERSION = '4.2.8';
 const CACHE_NAME = 'buku-kas-shell-' + VERSION;
 const APP_SHELL = ['./', './index.html', './bmkg-layers.js', './map-pro.js', './traffic-layer.js', './cctv-public.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
@@ -110,7 +110,7 @@ self.addEventListener('push', (event) => event.waitUntil((async () => {
     silent: false,
     vibrate: sos ? SOS_VIBRATE : plock ? [500, 150, 500, 150, 500] : geoLeave ? [400, 120, 400, 120, 400] : [200, 100, 200],
     timestamp: Number(d.ts) || Date.now(),
-    data: { url: String(d.url || './'), kind: d.kind || 'info', alarmId: d.alarmId || null, lat: d.lat, lon: d.lon, test: !!d.test, sourceType: d.sourceType || '', senderUid: d.senderUid || '' },
+    data: { url: String(d.url || './'), kind: d.kind || 'info', alarmId: d.alarmId || null, lat: d.lat, lon: d.lon, test: !!d.test, sourceType: d.sourceType || '', senderUid: d.senderUid || '', source: d.source || '' },
     actions: sos ? [{ action: 'OPEN_SOS', title: 'Buka SOS' }, { action: 'ACK_SOS', title: 'Konfirmasi Aman' }]
       : plock ? [{ action: 'PLOCK_CUTOFF', title: 'Matikan Mesin' }, { action: 'PLOCK_MAP', title: 'Buka Peta' }]
       : geo ? [{ action: 'GEO_MAP', title: 'Buka Peta' }] : [],
@@ -157,7 +157,7 @@ self.addEventListener('notificationclick', (event) => {
     }
     // OPEN_SOS / ketuk badan notifikasi: buka jendela darurat /?sos=1 (index.html menampilkan layar merah + sirene)
     const u = new URL('./', self.registration.scope); u.searchParams.set('sos', '1');
-    if (d.kind === 'sos') { u.searchParams.set('sos_alert', '1'); if (d.alarmId) u.searchParams.set('alarm_id', d.alarmId); if (d.test) u.searchParams.set('test', '1'); if (isFinite(d.lat) && d.lat !== null) u.searchParams.set('lat', d.lat); if (isFinite(d.lon) && d.lon !== null) u.searchParams.set('lon', d.lon); }
+    if (d.kind === 'sos') { u.searchParams.set('sos_alert', '1'); if (d.alarmId) u.searchParams.set('alarm_id', d.alarmId); if (d.source) u.searchParams.set('source', d.source); if (d.test) u.searchParams.set('test', '1'); if (isFinite(d.lat) && d.lat !== null) u.searchParams.set('lat', d.lat); if (isFinite(d.lon) && d.lon !== null) u.searchParams.set('lon', d.lon); }
     // v4.2.6: JANGAN hanya postMessage ke jendela yang mungkin masih memuat (pesan hilang => layar putih "Memuat..." tanpa overlay SOS).
     // Selalu bawa jendela ke tautan darurat: skrip boot awal di index.html menampilkan layar merah seketika tanpa menunggu Firebase/Leaflet.
     if (app) {

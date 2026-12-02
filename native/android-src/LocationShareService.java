@@ -37,7 +37,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class LocationShareService extends Service implements LocationListener {
     static final String TAG = "FamilyLoc";
     static final String PREFS = "famloc";
-    static final String CH_ID = "famloc_sharing";
+    static final String CH_ID = "famloc_sharing_silent";   // v4.2.8: channel baru IMPORTANCE_MIN
+    static final String CH_OLD = "famloc_sharing";
+    private Notification fgNotif;                              // dibangun sekali, dipakai ulang
     static final int NOTIF_ID = 4417;
 
     public interface FixListener { void onFix(double lat, double lng, float acc, float speed, long time); }
@@ -62,7 +64,8 @@ public class LocationShareService extends Service implements LocationListener {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         createChannel();
-        Notification n = buildNotification();
+        if (fgNotif == null) fgNotif = buildNotification();
+        Notification n = fgNotif;
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
             else startForeground(NOTIF_ID, n);
@@ -90,8 +93,10 @@ public class LocationShareService extends Service implements LocationListener {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
-        NotificationChannel ch = new NotificationChannel(CH_ID, "Berbagi lokasi", NotificationManager.IMPORTANCE_LOW);
-        ch.setDescription("Menandakan lokasimu sedang dibagikan ke peta keluarga");
+        try { if (nm.getNotificationChannel(CH_OLD) != null) nm.deleteNotificationChannel(CH_OLD); } catch (Throwable ignored) { }
+        NotificationChannel ch = new NotificationChannel(CH_ID, "Berbagi lokasi (senyap)", NotificationManager.IMPORTANCE_MIN);
+        ch.setDescription("Penanda senyap bahwa lokasimu sedang dibagikan; tanpa suara dan pop-up");
+        ch.setSound(null, null); ch.enableVibration(false); ch.enableLights(false); ch.setShowBadge(false);
         nm.createNotificationChannel(ch);
     }
 
@@ -103,7 +108,11 @@ public class LocationShareService extends Service implements LocationListener {
                 .setContentText("Lokasimu dibagikan ke peta keluarga. Ketuk untuk membuka.")
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_SERVICE)
                 .setContentIntent(pi);
+        if (Build.VERSION.SDK_INT < 26) { b.setPriority(Notification.PRIORITY_MIN); b.setSound(null); b.setVibrate(null); }   // API 26+: diatur oleh channel IMPORTANCE_MIN
         if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         return b.build();
     }
