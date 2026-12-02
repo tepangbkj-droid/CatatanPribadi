@@ -222,7 +222,7 @@ const fsStr = (v) => ({ stringValue: String(v === undefined || v === null ? "" :
 export async function setActiveSos(env, fid, o) {
   if (!fcmReady(env)) return false;
   const f = { status: fsStr("ACTIVE"), alarmId: fsStr(o.alarmId), source: fsStr(o.source), kind: fsStr(o.kind), title: fsStr(o.title), body: fsStr(o.body), address: fsStr(o.address),
-    lat: fsStr(o.lat), lng: fsStr(o.lng), name: fsStr(o.name), alarmMs: { integerValue: String(Math.floor(Number(o.alarmMs) || Date.now())) } };
+    lat: fsStr(o.lat), lng: fsStr(o.lng), name: fsStr(o.name), senderId: fsStr(o.senderId), sosKind: fsStr(o.sosKind), alarmMs: { integerValue: String(Math.floor(Number(o.alarmMs) || Date.now())) } };
   const q = Object.keys(f).map((k) => "updateMask.fieldPaths=" + k).join("&");
   const r = await fetch(sosDocUrl(env, fid) + "?" + q, { method: "PATCH", headers: { authorization: "Bearer " + (await accessToken(env)), "content-type": "application/json" }, body: JSON.stringify({ fields: f }) });
   return r.ok;

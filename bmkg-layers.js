@@ -110,6 +110,7 @@
     '.bmk-panel button,.bmk-panel .bt{font:600 11.5px system-ui;border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;border-radius:9px;padding:6px 9px;margin:6px 6px 0 0;cursor:pointer;text-decoration:none;display:inline-block}' +
     '.bmk-panel input{width:100%;box-sizing:border-box;margin-top:6px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font:12px system-ui}' +
     '.bmk-panel .stale{color:#b45309;font-size:11px;margin-top:6px}.bmk-panel .er{color:#b91c1c}' +
+    '.bmk-panel .rn{background:#DBEAFE;color:#1E3A8A;border-radius:10px;padding:5px 9px;font-size:12px;font-weight:700;margin-top:6px}html[data-theme="dark"] .bmk-panel .rn{background:rgba(46,139,255,.22);color:#BFDBFE}' +
     '.bmk-panel .li{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:5px 0;border-bottom:1px dashed #e2e8f0;font-size:12px}.bmk-panel .li:last-child{border-bottom:0}.bmk-panel .li button{margin:0;flex:none}' +
     'body.mp-lock #bmkBanner{display:none !important}' +
     '.bmk-q{position:relative;width:0;height:0}' +
@@ -281,6 +282,8 @@
           var t = new Date(n.utc), hh = ''; try { hh = t.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' }).replace('.', ':'); } catch (e) {}
           return '<div>' + hh + '<br>' + wxEmoji(n.desc) + '<br><b>' + (n.temp != null ? Math.round(n.temp) + '°' : '') + '</b></div>';
         }).join('') + '</div>';
+        if (w.rainSoon) h += '<div class="rn">Waspada hujan' + (w.rainAt ? ' sekitar ' + esc(w.rainAt) : '') + ' (± 6 jam ke depan)</div>';
+        if (w.fallback) h += '<div class="stale">Kode wilayah titik ini tidak ada di BMKG; memakai ' + (w.fallback === 'kecamatan' ? 'desa terdekat di kecamatan yang sama' : 'titik sekitar') + '.</div>';
         if (w.stale) h += '<div class="stale">Data lama (BMKG sedang lambat/tidak merespons)</div>';
         else if (S.wErr) h += '<div class="stale">' + esc(S.wErr) + '</div>';
       }
@@ -299,7 +302,7 @@
       if (!force && S.weather && S.wLast && Date.now() - S.wAt < REFRESH.weather && km(r.lat, r.lon, S.wLast.lat, S.wLast.lon) < 3) return;
       S.busy.weather = true; S.needManual = false;
       try {
-        var j = await api(base, manual ? 'type=weather&adm4=' + encodeURIComponent(manual) : 'type=weather&lat=' + r.lat.toFixed(4) + '&lon=' + r.lon.toFixed(4));
+        var j = await api(base, 'type=weather&lat=' + r.lat.toFixed(4) + '&lon=' + r.lon.toFixed(4) + (manual ? '&adm4=' + encodeURIComponent(manual) : ''));       // adm4 manual = petunjuk; server tetap punya cadangan bertingkat dari koordinat
         S.weather = j; S.wErr = ''; S.err.weather = ''; S.wAt = Date.now(); S.wLast = { lat: r.lat, lon: r.lon };
         if (j.stale) S.err.weather = 'data lama';
       } catch (e) {

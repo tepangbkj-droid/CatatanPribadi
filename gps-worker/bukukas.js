@@ -2,7 +2,7 @@
 // bukukas.js — endpoint Buku Kas v4 (semua: Firebase ID Token + anggota keluarga sah + origin allowlist + rate limit, via guarded()):
 //   POST /api/notify-transaction  Bagian A  : FCM HTTP v1 ke anggota LAIN saat transaksi baru disimpan (tetap masuk saat app ditutup)
 //   POST /api/parse-receipt       Modul 4   : gambar struk / bukti QRIS myBCA -> { amount, merchant, category, date }
-//   GET  /api/briefing            Modul 3   : briefing pagi 06:30 WIB untuk banner halaman Transportasi
+//   GET|POST /api/briefing        Modul 3   : briefing berangkat (rute Dari/Ke bisa diubah: POST {from,via?,to} atau {reset:true}) untuk banner Transportasi
 //   GET|POST /api/vehicle/maintenance Modul 1: status BBM/servis + reset (refuel | oil_engine | oil_gear | cvt_brake | set_odometer)
 //   GET|POST|PUT|DELETE /api/bukukas/presets  Modul 2: preset transaksi 1-tap (CRUD, dibagi per keluarga; D1 bukukas_presets, migrasi 0010)
 //   POST /api/bukukas/presets/use     Modul 2: catat pemakaian preset (urutan favorit)
@@ -10,7 +10,7 @@
 import { guarded, reply, HttpError, cleanText, isNum, rateLimit } from "./security.js";
 import { fcmReady, broadcast } from "./fcm.js";
 import { kvGet, kvSet, pushExceptEmail } from "./index.js";
-import { getMaintenance, maintenanceAction, buildBriefing } from "./smart.js";
+import { getMaintenance, maintenanceAction, buildBriefing, getRoute, saveRoute, normalizeRoute, routeKey, DEFAULT_ROUTE } from "./smart.js";
 
 const idr = (n) => "Rp" + Math.round(n).toLocaleString("id-ID");
 const TX_ID_RE = /^[A-Za-z0-9_-]{8,40}$/;
@@ -91,12 +91,19 @@ export function handleParseReceipt(req, env, ctx) {
 
 // ---------- Briefing & servis ----------
 export function handleBriefing(req, env, ctx) {
-  return guarded(env, req, ctx, { name: "briefing", method: "GET", methods: "GET, OPTIONS", uidLimit: 20 }, async () => {
-    let b = await kvGet(env, "briefing_pagi").catch(() => null);
-    if (!b || Date.now() - b.at > 20 * 3600000) {                                                // belum ada briefing 06:30: pakai cache live 10 menit, kalau tidak ada baru bangun (hemat panggilan BMKG/TomTom)
-      const live = await kvGet(env, "briefing_pagi_live").catch(() => null);
-      if (live && Date.now() - live.at < 10 * 60000) b = live;
-      else { b = await buildBriefing(env); await kvSet(env, "briefing_pagi_live", b).catch(() => {}); }
+  const post = req.method === "POST";
+  return guarded(env, req, ctx, { name: "briefing", method: post ? "POST" : "GET", methods: "GET, POST, OPTIONS", uidLimit: 20 }, async () => {
+    if (post) {                                                                                  // simpan rute kustom Dari -> (transit) -> Ke, atau { reset:true } = kembali ke bawaan
+      const b = await readJson(req, 4000);
+      if (b && b.reset) await saveRoute(env, null);
+      else { const rt = normalizeRoute(b); if (!rt) throw new HttpError(400, "bad_route", "titik Dari dan Ke wajib punya koordinat yang valid"); await saveRoute(env, rt); }
+    }
+    const route = await getRoute(env), rk = routeKey(route.reset ? DEFAULT_ROUTE : route);
+    let b = post ? null : await kvGet(env, "briefing_pagi").catch(() => null);
+    if (!b || b.rkey !== rk || Date.now() - b.at > 20 * 3600000) {                              // belum ada briefing 06:30 / rute berubah: pakai cache live 10 menit, kalau tidak ada baru bangun (hemat panggilan BMKG/TomTom)
+      const live = post ? null : await kvGet(env, "briefing_pagi_live").catch(() => null);
+      if (live && live.rkey === rk && Date.now() - live.at < 10 * 60000) b = live;
+      else { b = await buildBriefing(env, route.reset ? null : route); await kvSet(env, "briefing_pagi_live", b).catch(() => {}); }
     }
     return reply(env, req, { ok: true, briefing: b });
   });

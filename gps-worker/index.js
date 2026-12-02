@@ -1036,6 +1036,15 @@ const pushExceptEmail = (env, email, payload, opts) => {
   return e ? pushTo(env, "WHERE lower(COALESCE(email,'')) <> ?", [e], payload, opts) : pushTo(env, "", [], payload, opts);
 };
 
+// Web Push ke semua perangkat KECUALI milik pengirim: email pengirim dan/atau endpoint langganan perangkat pengirim (SOS dari HP: pengirim tidak dialarm oleh aksinya sendiri).
+const pushExcept = (env, ex, payload, opts) => {
+  ex = ex || {};
+  const e = String(ex.email || "").trim().toLowerCase(), ep = String(ex.endpoint || "").trim().slice(0, 600), where = [], binds = [];
+  if (e) { where.push("lower(COALESCE(email,'')) <> ?"); binds.push(e); }
+  if (/^https:\/\//.test(ep)) { where.push("endpoint <> ?"); binds.push(ep); }
+  return pushTo(env, where.length ? "WHERE " + where.join(" AND ") : "", binds, payload, opts);
+};
+
 // APK Capacitor tidak mendukung Web Push; SOS ke APK dikirim lewat layanan FCM yang SUDAH ada di Buku Kas
 // (Google Apps Script sos-push-gas.gs atau sos-push-worker.js). Isi SOS_PUSH_URL & SOS_PUSH_KEY (secret). Kosong = dilewati.
 async function pushNativeSos(env, h, pos) {
@@ -1049,7 +1058,7 @@ async function pushNativeSos(env, h, pos) {
   if (origin) headers.origin = origin;
   const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 20000);
   try {
-    const r = await fetch(url, { method: "POST", headers, body: JSON.stringify({ name: h.name || "Kendaraan", senderId: "gps-tracker", lat: Number.isFinite(lat) ? lat : null, lng: Number.isFinite(lon) ? lon : null, repeat: false, key: env.SOS_PUSH_KEY }), signal: ctl.signal });
+    const r = await fetch(url, { method: "POST", headers, body: JSON.stringify({ name: h.name || "Kendaraan", senderId: h.senderId || "gps-tracker", lat: Number.isFinite(lat) ? lat : null, lng: Number.isFinite(lon) ? lon : null, repeat: false, key: env.SOS_PUSH_KEY }), signal: ctl.signal });
     return { ok: r.ok, status: r.status };
   } catch (e) { return { ok: false, error: String(e) }; } finally { clearTimeout(to); }
 }
@@ -1682,4 +1691,4 @@ export default {
 };
 
 // Dipakai modul tambahan (iopgps.js): autentikasi & util yang sama dengan rute lama.
-export { authenticate, totpAttempt, kvGet, kvSet, fail, pushAll, pushEmail, pushExceptEmail, pushNativeSos, audioUpload, audioList };
+export { authenticate, totpAttempt, kvGet, kvSet, fail, pushAll, pushEmail, pushExceptEmail, pushExcept, pushNativeSos, audioUpload, audioList };

@@ -609,7 +609,7 @@ async function notifyAlarm(env, a, opt) {
     return { id: a.id, emergency: false, at: Date.now(), telegram: !!t.ok, telegramError: t.error || null };
   }
   // Darurat (SOS fisik 1, cabut aki 11, getar parkir/anti-maling, zona aman): SAMA PERSIS dengan SOS dari HP -> pipeline terpadu sos.js.
-  const ev = { id: a.id, source: "GPS_GS10G", kind: a.kind, name: unitName(env), alarmMs: a.alarmMs, lat: hasPos ? a.lat : NaN, lng: hasPos ? a.lng : NaN, addr: a.addr, speed: sp, acc: st && typeof st.acc === "boolean" ? st.acc : undefined, voltage: st && isNum(st.voltageV) ? st.voltageV : NaN, test: !!opt.test,
+  const ev = { id: a.id, source: "GPS_GS10G", kind: a.kind === "sos" ? "vehicle_sos" : a.kind, name: unitName(env), alarmMs: a.alarmMs, lat: hasPos ? a.lat : NaN, lng: hasPos ? a.lng : NaN, addr: a.addr, speed: sp, acc: st && typeof st.acc === "boolean" ? st.acc : undefined, voltage: st && isNum(st.voltageV) ? st.voltageV : NaN, test: !!opt.test,
     title: a.kind === "theft" ? "🚨 PERINGATAN ANTI-MALING" : a.kind === "battery" ? "🔌🚨 DARURAT AKI DICABUT" : "🆘 DARURAT SOS GPS", kindLabel: a.name + (a.type ? " (kode " + a.type + ")" : "") };
   const fids = opt.test ? [] : await familyFids(env).catch(() => []);
   const r = await fanout(env, ev, { fids, email: opt.test ? opt.email || null : null });
@@ -628,8 +628,9 @@ export async function dismissEmergency(env, id, by) {
   if (fcmReady(env)) await Promise.allSettled(fids.map((f) => broadcast(env, f, { type: "SOS_CLEARED", alarmId: pref, at: now }, { ttl: 60 })));   // data-only: sirine native di semua HP berhenti
   return { changed: (r.meta && r.meta.changes) || 0, families: fids.length, cleared: cleared.filter((x) => x.status === "fulfilled" && x.value).length, at: now, by: by || null };
 }
+// HANYA alarm hardware GPS tracker: SOS tombol HP (type HP_SOS) tidak pernah ikut status/notifikasi kendaraan.
 async function activeEmergencies(env) {
-  const r = await env.DB.prepare("SELECT alarm_id,type,name,alarm_ms,lat,lng,address FROM processed_alarms WHERE emergency=1 AND dismissed_at IS NULL AND alarm_ms > ? ORDER BY alarm_ms DESC LIMIT 5").bind(Date.now() - 7 * 86400000).all();
+  const r = await env.DB.prepare("SELECT alarm_id,type,name,alarm_ms,lat,lng,address FROM processed_alarms WHERE emergency=1 AND dismissed_at IS NULL AND type <> 'HP_SOS' AND alarm_ms > ? ORDER BY alarm_ms DESC LIMIT 5").bind(Date.now() - 7 * 86400000).all();
   return r.results || [];
 }
 async function recentAlarms(env, limit) {

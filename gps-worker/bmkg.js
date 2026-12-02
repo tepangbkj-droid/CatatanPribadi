@@ -67,10 +67,12 @@ async function edgeGet(k) {
 function edgePut(ctx, k, rec, ttl) {
   try {
     const res = new Response(JSON.stringify(rec), { headers: { "content-type": "application/json", "cache-control": "public, max-age=" + ttl } });
-    ctx.waitUntil(caches.default.put(edgeKey(k), res).catch(() => {}));
+    bg(ctx, caches.default.put(edgeKey(k), res).catch(() => {}));
   } catch (e) {}
 }
 
+// ctx bisa null (dipanggil dari Cron/briefing): jangan sampai ctx.waitUntil membuat producer yang sukses dianggap gagal.
+const bg = (ctx, p) => { try { if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(p); else Promise.resolve(p).catch(() => {}); } catch (e) {} };
 // Mengembalikan { data, fetchedAt, cached, stale?, upstreamError? }
 async function cached(env, ctx, key, ttlSec, producer) {
   const now = Date.now(), fresh = (rec) => rec && now - rec.t < ttlSec * 1000;
@@ -85,7 +87,7 @@ async function cached(env, ctx, key, ttlSec, producer) {
     const nr = { t: Date.now(), data };
     mem.set(key, nr);
     edgePut(ctx, key, nr, ttlSec);
-    ctx.waitUntil(d1Set(env, key, nr));
+    bg(ctx, d1Set(env, key, nr));
     return { data, fetchedAt: nr.t, cached: false };
   } catch (err) {
     const old = rec || e || d; // data lama lebih baik daripada error
@@ -221,8 +223,8 @@ async function wilayahList(lvl, code) {
   }
   throw lastErr;
 }
-async function resolveAdm4(lat, lon) {
-  const rev = await getJson(`${URLS.nominatim}?format=jsonv2&zoom=18&addressdetails=1&accept-language=id&lat=${lat}&lon=${lon}`, 7000);
+async function resolveAdm4(lat, lon, zoom) {
+  const rev = await getJson(`${URLS.nominatim}?format=jsonv2&zoom=${zoom || 18}&addressdetails=1&accept-language=id&lat=${lat}&lon=${lon}`, 7000);
   const a = (rev && rev.address) || {};
   if (a.country_code && a.country_code !== "id") throw Object.assign(new Error("koordinat di luar Indonesia"), { code: "outside_id" });
   const iso = String(a["ISO3166-2-lvl4"] || "").replace(/^ID-/, "");
@@ -239,7 +241,42 @@ async function resolveAdm4(lat, lon) {
   const vils = await wilayahList("villages", c.code);
   const v = bestMatch(vils, des, 0.3) || vils[0];
   if (!ADM4_RE.test(v.code)) throw new Error("format kode wilayah tak dikenal: " + v.code);
-  return { adm4: v.code, name: [v.name, c.name, k.name].join(", ") };
+  // cadangan: desa/kelurahan lain di kecamatan yang sama (dipakai bila BMKG belum punya prakiraan untuk desa terpilih)
+  const alts = vils.filter((x) => x.code !== v.code && ADM4_RE.test(x.code)).slice(0, 3).map((x) => x.code);
+  return { adm4: v.code, name: [v.name, c.name, k.name].join(", "), alts };
+}
+
+// Peringatan hujan: slot sekarang + 2 slot berikutnya (3-jaman-an => sekitar 6 jam ke depan).
+export function rainWarning(w, now) {
+  const cur = w.current, list = [cur].concat((w.next || []).slice(0, 2)).filter(Boolean);
+  const hit = list.find((x) => (x.rainMm || 0) > 0.5 || /hujan|petir|badai/i.test(x.desc || ""));
+  const hhmm = (x) => (x && x.local ? String(x.local).slice(11, 16) : "");
+  return { rainSoon: !!hit, rainAt: hit ? hhmm(hit) : "", rainMm: Math.max(0, ...list.map((x) => x.rainMm || 0)), rainDesc: hit ? String(hit.desc || "") : "" };
+}
+// Prakiraan BMKG untuk satu titik, dengan adm4 dari petunjuk (hint), dari koordinat, atau cadangan bertingkat:
+//   1) adm4 petunjuk -> 2) adm4 hasil cari koordinat -> 3) desa lain di kecamatan yang sama (fallback \"kecamatan\")
+//   4) bila pencarian wilayah gagal: titik bergeser ~1,6 km (fallback \"sekitar\") -> 5) lempar error (pemanggil menampilkan \"adm4 tidak ditemukan\").
+export async function weatherAt(env, ctx, lat, lon, adm4Hint) {
+  const tried = [], load = async (adm4) => {
+    tried.push(adm4);
+    const r = await cached(env, ctx, "weather:" + adm4, TTL.weather, async () => normWeather(await getJson(`${URLS.weather}?adm4=${encodeURIComponent(adm4)}`)));
+    return { adm4, r, ...pickCurrent(r.data, Date.now()) };
+  };
+  let lastErr = null;
+  if (adm4Hint && ADM4_RE.test(adm4Hint)) { try { return { ...(await load(adm4Hint)), resolvedName: null, fallback: null, tried }; } catch (e) { lastErr = e; } }
+  const attempts = [[lat, lon, 0, null], [lat, lon, 14, null], [lat + 0.015, lon, 0, "sekitar"], [lat - 0.015, lon, 0, "sekitar"], [lat, lon + 0.015, 0, "sekitar"]];
+  for (const [la, lo, z, label] of attempts) {
+    let rr;
+    try { const k = `adm4:${la.toFixed(3)},${lo.toFixed(3)}` + (z ? ":z" + z : ""); rr = await cached(env, ctx, k, TTL.adm4, () => resolveAdm4(la.toFixed(3), lo.toFixed(3), z)); }
+    catch (e) { lastErr = e; if (e && e.code === "outside_id") break; continue; }
+    const cands = [rr.data.adm4].concat(rr.data.alts || []).filter((v) => !tried.includes(v));
+    for (let i = 0; i < cands.length; i++) {
+      try { const w = await load(cands[i]); return { ...w, resolvedName: rr.data.name, fallback: label || (w.adm4 !== rr.data.adm4 ? "kecamatan" : null), tried }; }
+      catch (e) { lastErr = e; }
+    }
+  }
+  const outside = lastErr && lastErr.code === "outside_id";
+  throw Object.assign(new Error("kode wilayah (adm4) tidak ditemukan" + (lastErr ? ": " + (lastErr.message || lastErr) : "")), { code: outside ? "outside_id" : "adm4_unresolved" });
 }
 
 // ---------- peringatan dini (CAP) ----------
@@ -319,22 +356,21 @@ export async function handleBmkg(req, env, ctx, cors) {
     }
 
     if (type === "weather") {
-      let adm4 = u.searchParams.get("adm4"), resolved = null;
+      let adm4 = u.searchParams.get("adm4"), lat = num(u.searchParams.get("lat")), lon = num(u.searchParams.get("lon"));
       if (adm4 && !ADM4_RE.test(adm4)) return fail(400, "format adm4 salah (contoh 31.71.03.1001)", "bad_adm4", cors);
-      if (!adm4) {
-        const lat = num(u.searchParams.get("lat")), lon = num(u.searchParams.get("lon"));
-        if (lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) return fail(400, "isi adm4, atau lat & lon", "bad_params", cors);
-        // dibulatkan ±110 m agar kendaraan yang bergerak tidak membanjiri pencarian wilayah
-        const rl = lat.toFixed(3), ro = lon.toFixed(3);
-        try {
-          const r = await cached(env, ctx, `adm4:${rl},${ro}`, TTL.adm4, () => resolveAdm4(rl, ro));
-          adm4 = r.data.adm4; resolved = r.data.name;
-        } catch (e) {
-          return fail(e.code === "outside_id" ? 422 : 502, "kode wilayah (adm4) tidak bisa ditentukan dari koordinat: " + (e.message || e) + ". Isi kode adm4 manual.", "adm4_unresolved", cors);
-        }
+      if (adm4 && (lat === null || lon === null)) {            // adm4 saja: tanpa pencarian wilayah
+        const r = await cached(env, ctx, "weather:" + adm4, TTL.weather, async () => normWeather(await getJson(`${URLS.weather}?adm4=${encodeURIComponent(adm4)}`)));
+        const pc = pickCurrent(r.data, Date.now());
+        return ok({ ...meta(r), adm4, resolvedName: null, ...pc, ...rainWarning(pc, Date.now()) }, 200, cors, 60);
       }
-      const r = await cached(env, ctx, "weather:" + adm4, TTL.weather, async () => normWeather(await getJson(`${URLS.weather}?adm4=${encodeURIComponent(adm4)}`)));
-      return ok({ ...meta(r), adm4, resolvedName: resolved, ...pickCurrent(r.data, Date.now()) }, 200, cors, 60);
+      if (lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) return fail(400, "isi adm4, atau lat & lon", "bad_params", cors);
+      try {
+        const w = await weatherAt(env, ctx, lat, lon, adm4);
+        return ok({ ...meta(w.r), adm4: w.adm4, resolvedName: w.resolvedName, fallback: w.fallback, place: w.place, current: w.current, next: w.next, ...rainWarning(w, Date.now()) }, 200, cors, 60);
+      } catch (e) {
+        if (e && (e.code === "adm4_unresolved" || e.code === "outside_id")) return fail(e.code === "outside_id" ? 422 : 502, "kode wilayah (adm4) tidak bisa ditentukan dari koordinat: " + (e.message || e) + ". Isi kode adm4 manual.", "adm4_unresolved", cors);
+        throw e;
+      }
     }
 
     return fail(400, "type harus weather | quake | nowcast", "bad_type", cors);

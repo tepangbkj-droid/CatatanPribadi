@@ -8,7 +8,7 @@ import { fcmReady, broadcast } from "./fcm.js";
 import { telegram, telegramConfig } from "./geo.js";
 import { kvGet, kvSet } from "./index.js";
 import { familyFids } from "./iopgps.js";
-import { handleBmkg } from "./bmkg.js";
+import { weatherAt, rainWarning } from "./bmkg.js";
 import { parkingLockTick } from "./parkinglock.js";
 
 const VEH = "vehicle_primary";
@@ -133,12 +133,13 @@ const TRANSIT_CORRIDORS = [
 ];
 const WATCHDOG_KMH = 35;
 export const corridorOf = (lat, lng) => TRANSIT_CORRIDORS.find((c) => lat >= c.latMin && lat <= c.latMax && lng >= c.lngMin && lng <= c.lngMax) || null;
+// Cuaca BMKG lengkap per titik (suhu, kondisi, kelembapan, angin, peringatan hujan, adm4). Gagal => { error } supaya UI bisa menampilkan alasan, bukan "n/a" kosong.
 async function weatherFor(env, s) {
   try {
-    const r = await handleBmkg(new Request(`https://x.invalid/api/bmkg?type=weather&lat=${s.lat}&lon=${s.lng}`), env, null, {});
-    const j = await r.json(); if (!j || j.ok === false || !j.current) return null;
-    return { desc: cleanText(j.current.desc, 40), temp: j.current.temp, rainMm: j.current.rainMm, next: (j.next || []).slice(0, 4).map((x) => x.rainMm || 0) };
-  } catch (e) { return null; }
+    const w = await weatherAt(env, null, s.lat, s.lng, s.adm4 || null), rw = rainWarning(w, Date.now()), c = w.current || {};
+    return { desc: cleanText(c.desc, 40), temp: c.temp, humidity: c.humidity, windKmh: c.windKmh, windDir: cleanText(c.windDir, 6), rainMm: c.rainMm, next: (w.next || []).slice(0, 4).map((x) => x.rainMm || 0),
+      rainSoon: rw.rainSoon, rainAt: rw.rainAt, adm4: w.adm4, place: cleanText(w.resolvedName || [w.place && w.place.desa, w.place && w.place.kecamatan].filter(Boolean).join(", "), 80), fallback: w.fallback || null, localTime: c.local || null };
+  } catch (e) { return { error: cleanText(e && e.message || "cuaca tidak tersedia", 90), code: (e && e.code) || "upstream" }; }
 }
 async function trafficFor(env, s) {
   if (!env.TOMTOM_API_KEY) return null;
@@ -149,12 +150,40 @@ async function trafficFor(env, s) {
     return { level: ratio >= 0.8 ? "lancar" : ratio >= 0.5 ? "padat" : "macet", speed: Math.round(Number(f.currentSpeed)) };
   } catch (e) { return null; }
 }
-export async function buildBriefing(env) {
-  const rows = await Promise.all(SPOTS.map(async (s) => ({ s, w: await weatherFor(env, s), t: await trafficFor(env, s) })));
-  const lines = rows.map(({ s, w, t }) => `${s.name}: ${w ? `${w.desc}, ${w.temp ?? "?"}°C${w.next.some((x) => x > 0.5) ? " (hujan 4 jam ke depan)" : ""}` : "cuaca n/a"} • lalu lintas ${t ? `${t.level} (${t.speed} km/jam)` : "n/a"}`);
-  const rain = rows.some((r) => r.w && (r.w.rainMm > 0.5 || r.w.next.some((x) => x > 0.5))), jam = rows.some((r) => r.t && r.t.level === "macet");
+// Rute briefing: titik Dari (asal), transit opsional, Ke (tujuan). Bawaan Depok/Beji -> LRT Cawang -> Green Pramuka; bisa diganti lewat POST /api/briefing (kv "briefing_route").
+export const DEFAULT_ROUTE = { custom: false, from: SPOTS[0], via: [SPOTS[1]], to: SPOTS[2] };
+const cleanPoint = (p, def) => {
+  if (!p || typeof p !== "object") return null;
+  const lat = Number(p.lat), lng = Number(p.lng !== undefined ? p.lng : p.lon);
+  if (!validLat(lat) || !validLng(lng) || (!lat && !lng)) return null;
+  const adm4 = /^\d{2}\.\d{2}\.\d{2}\.\d{4}$/.test(String(p.adm4 || "")) ? String(p.adm4) : "";
+  return { key: cleanText(p.key, 20) || def, name: cleanText(p.name, 60) || "Titik " + def, lat: Math.round(lat * 1e6) / 1e6, lng: Math.round(lng * 1e6) / 1e6, adm4 };
+};
+export function normalizeRoute(b) {
+  const from = cleanPoint(b && b.from, "asal"), to = cleanPoint(b && b.to, "tujuan");
+  if (!from || !to) return null;
+  const via = (Array.isArray(b.via) ? b.via : []).slice(0, 3).map((v, i) => cleanPoint(v, "transit" + (i + 1))).filter(Boolean);
+  return { custom: true, from, via, to };
+}
+export const routeKey = (r) => [r.from, ...(r.via || []), r.to].map((p) => p.lat.toFixed(4) + "," + p.lng.toFixed(4) + (p.adm4 || "")).join("|");
+export async function getRoute(env) { const r = await kvGet(env, "briefing_route").catch(() => null); return r && r.from && r.to ? r : DEFAULT_ROUTE; }
+export async function saveRoute(env, route) {      // route null = kembali ke bawaan
+  await kvSet(env, "briefing_route", route || { custom: false, reset: true, at: Date.now() });
+  await kvSet(env, "briefing_pagi_live", { at: 0 }).catch(() => {});
+  await kvSet(env, "briefing_pagi", { at: 0, date: "" }).catch(() => {});
+}
+const ROLE_LABEL = { from: "Asal", via: "Transit", to: "Tujuan" };
+export async function buildBriefing(env, route) {
+  const rt = route && route.from && route.to && !route.reset ? route : DEFAULT_ROUTE;
+  const pts = [{ role: "from", ...rt.from }, ...(rt.via || []).map((v) => ({ role: "via", ...v })), { role: "to", ...rt.to }];
+  const rows = await Promise.all(pts.map(async (s) => ({ s, w: await weatherFor(env, s), t: await trafficFor(env, s) })));
+  const okW = (w) => w && !w.error;
+  const lines = rows.map(({ s, w, t }) => `${ROLE_LABEL[s.role]} • ${s.name}: ${okW(w) ? `${w.desc}, ${w.temp ?? "?"}°C${w.rainSoon ? " (hujan ± 6 jam ke depan)" : ""}` : "cuaca n/a"} • lalu lintas ${t ? `${t.level} (${t.speed} km/jam)` : "n/a"}`);
+  const rain = rows.some((r) => okW(r.w) && (r.w.rainSoon || r.w.rainMm > 0.5)), jam = rows.some((r) => r.t && r.t.level === "macet");
   const tip = rain && jam ? "Bawa jas hujan, berangkat lebih awal." : rain ? "Bawa jas hujan." : jam ? "Jalur padat, pertimbangkan KRL/LRT." : "Kondisi aman untuk berangkat.";
-  return { at: Date.now(), date: wibDate(Date.now()), lines, tip, spots: rows.map(({ s, w, t }) => ({ key: s.key, name: s.name, weather: w, traffic: t })) };
+  return { at: Date.now(), date: wibDate(Date.now()), rkey: routeKey(rt), custom: !!rt.custom, route: { from: rt.from, via: rt.via || [], to: rt.to }, lines, tip,
+    points: rows.map(({ s, w, t }) => ({ role: s.role, key: s.key, name: s.name, lat: s.lat, lng: s.lng, weather: okW(w) ? w : null, weatherError: okW(w) ? null : w && w.error || "n/a", traffic: t })),
+    spots: rows.map(({ s, w, t }) => ({ key: s.key, name: s.name, weather: okW(w) ? w : null, traffic: t })) };
 }
 export async function briefingTick(env) {
   if (!env.DB) return;
@@ -162,7 +191,7 @@ export async function briefingTick(env) {
   if (wibHour(now) !== 6 || wibMinute(now) < 30 || wibMinute(now) > 34) return;                 // jendela 06:30-06:34 WIB (cron tiap menit)
   const last = await kvGet(env, "briefing_pagi").catch(() => null);
   if (last && last.date === wibDate(now)) return;                                                // sekali per hari
-  const b = await buildBriefing(env); await kvSet(env, "briefing_pagi", b);
+  const b = await buildBriefing(env, await getRoute(env)); await kvSet(env, "briefing_pagi", b);
   await telegram(env, `☀️ Briefing pagi ${b.date}\n${b.lines.join("\n")}\n${b.tip}`);
 }
 // Smart Watchdog: HP anggota > 35 km/jam, motor ACC OFF & parkir => kemungkinan HP di KRL/LRT, motor ditinggal; sensitivitas dinaikkan + ingatkan.
