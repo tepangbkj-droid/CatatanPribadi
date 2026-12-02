@@ -16,8 +16,9 @@
 // Biaya D1 per laporan: 1 baca (tempat, di-cache 5 menit/keluarga) + 1 baca baris + 1 tulis. Per GET: 1 baca (di-cache 5 dtk/keluarga).
 // =====================================================================================
 import { reply, corsFor, SEC_HEADERS, originOk, rateLimitMem, clientIp, requireMember, HttpError, UID_RE, cleanText, validLat, validLng, isNum, haversineM, securityAudit } from "./security.js";
-import { fcmReady, sendToMember, clearActiveSos, saveToken } from "./fcm.js";
+import { fcmReady, sendToMember, clearActiveSos, saveToken, broadcast } from "./fcm.js";
 import { fanout } from "./sos.js";
+import { getVehicleAck, recordVehicleAck, sosActiveTtlMs } from "./sosstate.js";
 import { evaluateGeofences } from "./geo.js";
 
 const STAY_R = 35;                 // m: titik diam direset HANYA bila berpindah > 35 m
@@ -201,8 +202,8 @@ const kindOfAlarm = (type) => (String(type) === "1" || String(type) === "99" ? "
 async function vehicleEmergencies(env, now, fresh) {
   if (!fresh && now - vehMem.at < (vehMem.list.length ? 5000 : 20000)) return vehMem.list;
   let rows = [];
-  try { rows = ((await env.DB.prepare("SELECT alarm_id,imei,type,name,alarm_ms,lat,lng,address FROM processed_alarms WHERE emergency=1 AND dismissed_at IS NULL AND alarm_ms > ? ORDER BY alarm_ms DESC LIMIT 8").bind(now - 7 * 86400000).all()).results) || []; } catch (e) { /* tabel belum ada */ }
-  vehMem = { at: now, list: rows.map((a) => { const hp = String(a.type) === "HP_SOS"; return { id: a.alarm_id, fid: hp ? String(a.imei || "").replace(/^HP:/, "") : null, source: hp ? "HP_KELUARGA" : "GPS_GS10G", kind: kindOfAlarm(a.type), origin: hp ? "family_sos" : "vehicle", title: cleanText(a.name, 80), alarmMs: a.alarm_ms, lat: a.lat, lng: a.lng, address: cleanText(a.address || "", 160) }; }) };
+  try { rows = ((await env.DB.prepare("SELECT alarm_id,imei,type,name,alarm_ms,lat,lng,address FROM processed_alarms WHERE emergency=1 AND dismissed_at IS NULL AND alarm_ms > ? ORDER BY alarm_ms DESC LIMIT 8").bind(now - sosActiveTtlMs(env)).all()).results) || []; } catch (e) { /* tabel belum ada */ }
+  vehMem = { at: now, list: rows.map((a) => { const hp = String(a.type) === "HP_SOS"; return { id: a.alarm_id, fid: hp ? String(a.imei || "").replace(/^HP:/, "") : null, source: hp ? "HP_KELUARGA" : "GPS_GS10G", sourceType: hp ? "family_hp" : "vehicle_gps", kind: kindOfAlarm(a.type), origin: hp ? "family_sos" : "vehicle", title: cleanText(a.name, 80), alarmMs: a.alarm_ms, lat: a.lat, lng: a.lng, address: cleanText(a.address || "", 160) }; }) };
   return vehMem.list;
 }
 // Jalur terpisah: `vehicle.emergencies` HANYA alarm hardware GPS tracker; SOS dari HP anggota ada di `familySos` (own=true untuk pengirimnya: klien tidak menampilkan layar darurat untuk SOS miliknya sendiri).
@@ -214,23 +215,49 @@ export function handleFamilyState(req, env, ctx) {
     const emergencies = all.filter((a) => a.source === "GPS_GS10G").map(({ fid, ...a }) => ({ ...a, ageSec: age(a) }));
     const familySos = all.filter((a) => a.source === "HP_KELUARGA" && a.fid === who.fid).map(({ fid, ...a }) => ({ ...a, own: a.id.startsWith(mine), ageSec: age(a) }));
     const vehicle = { id: "vehicle_primary", name: cleanText(env.IOPGPS_NAME, 30) || "Motor GS10G", emergencies, sos: emergencies.length > 0 };
-    if (only) return reply(env, req, { ok: true, serverTime: now, vehicle, familySos });
+    const ack = await getVehicleAck(env), vehicleAckedAt = ack.lastAckAt || 0;      // v4.2.6: klien tidak membunyikan ulang alarm kendaraan yang sudah di-ack HP mana pun
+    if (only) return reply(env, req, { ok: true, serverTime: now, vehicle, familySos, vehicleAckedAt });
     await ensureTables(env);
     const { members, staleSec } = await buildMembers(env, who.fid, now);
-    return reply(env, req, { ok: true, serverTime: now, staleSec, members, vehicle, familySos });
+    return reply(env, req, { ok: true, serverTime: now, staleSec, members, vehicle, familySos, vehicleAckedAt });
   });
+}
+// "Konfirmasi Aman / Matikan Alarm Keluarga": anggota mana pun menutup alarm (SOS kendaraan ATAU SOS HP) untuk seluruh keluarga.
+// v4.2.6: ack kendaraan disimpan di D1 (sos_ack_state: last_ack_at + acked_alarm_ids) sehingga polling/cron berikutnya tidak memicu ulang alarm yang sama,
+// lalu SOS_CLEARED dikirim ke semua HP keluarga (sirine native + overlay berhenti serentak) dan dokumen active_sos Firestore ditutup.
+async function ackAndBroadcast(env, ctx, who, id, kind) {
+  const now = Date.now(), hpId = !!(id && id.startsWith("HP-"));
+  if (!hpId) await recordVehicleAck(env, { ids: id ? [id] : [], at: now, by: "uid:" + who.uid });
+  const r = id ? await env.DB.prepare("UPDATE processed_alarms SET dismissed_at=? WHERE alarm_id=? AND emergency=1 AND dismissed_at IS NULL").bind(now, id).run()
+    : await env.DB.prepare("UPDATE processed_alarms SET dismissed_at=? WHERE emergency=1 AND dismissed_at IS NULL").bind(now).run();
+  vehMem = { at: 0, list: [] };
+  const job = (async () => {
+    await clearActiveSos(env, who.fid, who.email || who.uid).catch(() => {});
+    if (fcmReady(env)) await broadcast(env, who.fid, { type: "SOS_CLEARED", alarmId: id || "", ackedAt: now, at: now, by: String(who.uid), kind: kind || "ack" }, { ttl: 60 }).catch(() => {});
+  })();
+  if (ctx && ctx.waitUntil) ctx.waitUntil(job); else await job;
+  return { ackedAt: now, changed: (r.meta && r.meta.changes) || 0 };
 }
 export function handleFamilySosAck(req, env, ctx) {
   return guard(req, env, "POST", "fsosack", { ip: 30, uid: 6 }, async (who) => {
     if (!env.DB) throw new HttpError(500, "config", "D1 belum terpasang");
     let b; try { b = JSON.parse((await req.text()) || "{}"); } catch (e) { throw new HttpError(400, "bad_json", "JSON rusak"); }
     const id = b.id ? String(b.id).slice(0, 80) : null;
-    const r = id ? await env.DB.prepare("UPDATE processed_alarms SET dismissed_at=? WHERE alarm_id=? AND emergency=1 AND dismissed_at IS NULL").bind(Date.now(), id).run()
-      : await env.DB.prepare("UPDATE processed_alarms SET dismissed_at=? WHERE emergency=1 AND dismissed_at IS NULL").bind(Date.now()).run();
-    vehMem = { at: 0, list: [] };
-    if (ctx && ctx.waitUntil) ctx.waitUntil(clearActiveSos(env, who.fid, who.email || who.uid).catch(() => {}));
+    const r = await ackAndBroadcast(env, ctx, who, id, "ack");
     await securityAudit(env, req, { uid: who.uid, email: who.email }, "family_sos_ack", true, { id: id || "all", fid: who.fid });
-    return reply(env, req, { ok: true, changed: (r.meta && r.meta.changes) || 0 });
+    return reply(env, req, { ok: true, changed: r.changed, ackedAt: r.ackedAt });
+  });
+}
+// "Salah pencet? Batalkan SOS": hanya pengirim yang boleh membatalkan SOS HP miliknya (id berawalan HP-<uid>-). Menutup alarm + SOS_CLEARED ke seluruh keluarga.
+export function handleFamilySosCancel(req, env, ctx) {
+  return guard(req, env, "POST", "fsoscancel", { ip: 30, uid: 6 }, async (who) => {
+    if (!env.DB) throw new HttpError(500, "config", "D1 belum terpasang");
+    let b; try { b = JSON.parse((await req.text()) || "{}"); } catch (e) { throw new HttpError(400, "bad_json", "JSON rusak"); }
+    const id = String(b.id || "").slice(0, 80), mine = "HP-" + String(who.uid).slice(0, 12) + "-";
+    if (!id.startsWith(mine)) throw new HttpError(403, "not_owner", "hanya pengirim SOS yang bisa membatalkan");
+    const r = await ackAndBroadcast(env, ctx, who, id, "cancel");
+    await securityAudit(env, req, { uid: who.uid, email: who.email }, "family_sos_cancel", true, { id, fid: who.fid });
+    return reply(env, req, { ok: true, changed: r.changed, ackedAt: r.ackedAt, canceled: true });
   });
 }
 
@@ -296,6 +323,10 @@ export function handleFamilySos(req, env, ctx) {
     const lat = +b.lat, lng = +b.lng, pos = validLat(lat) && validLng(lng) && (lat || lng);
     const cid = String(b.clientId || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24) || String(now);
     const id = ("HP-" + String(who.uid).slice(0, 12) + "-" + cid).slice(0, 80), title = "SOS HP " + name;
+    // v4.2.6: identitas pengirim. senderUid SELALU dari token terverifikasi (who.uid); nilai kiriman klien yang berbeda diabaikan. senderDeviceId / pushEndpoint / fcmToken
+    // dipakai untuk mengecualikan perangkat pengirim dari Web Push + FCM (zero self-notification).
+    const senderDeviceId = String(b.senderDeviceId || "").replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 80);
+    const fcmToken = /^[A-Za-z0-9_:.\-]{50,400}$/.test(String(b.fcmToken || "")) ? String(b.fcmToken) : "";
     const addr = cleanText(b.address, 160);
     const ins = await env.DB.prepare("INSERT OR IGNORE INTO processed_alarms(alarm_id,imei,type,name,alarm_ms,gps_ms,lat,lng,address,emergency,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)")
       .bind(id, "HP:" + who.fid, "HP_SOS", title, now, now, pos ? lat : null, pos ? lng : null, addr, 1, now).run();
@@ -303,12 +334,12 @@ export function handleFamilySos(req, env, ctx) {
     const fresh = !!(ins && ins.meta && ins.meta.changes > 0);              // pengiriman ulang (offline-queue) dengan clientId sama tidak membunyikan dua kali
     if (fresh) {
       // Pengirim dikecualikan dari Web Push (email + endpoint perangkatnya), FCM (uid) dan APK/GAS (senderId): tidak ada alarm atas aksinya sendiri.
-      const job = fanout(env, { id, source: "HP_KELUARGA", kind: "family_sos", title: "🆘 SOS DARURAT — HP " + name, kindLabel: "SOS tombol HP", name, alarmMs: now, lat: pos ? lat : NaN, lng: pos ? lng : NaN, addr, senderId: who.uid },
-        { fids: [who.fid], excludeEmail: who.email || "", excludeEndpoint: String(b.pushEndpoint || ""), excludeUids: [who.uid] })
+      const job = fanout(env, { id, source: "HP_KELUARGA", kind: "family_sos", title: "🆘 SOS DARURAT — HP " + name, kindLabel: "SOS tombol HP", name, alarmMs: now, lat: pos ? lat : NaN, lng: pos ? lng : NaN, addr, senderId: who.uid, senderDeviceId },
+        { fids: [who.fid], excludeEmail: who.email || "", excludeEndpoint: String(b.pushEndpoint || ""), excludeUids: [who.uid], excludeTokens: fcmToken ? [fcmToken] : [] })
         .catch((e) => console.error("family sos fanout", e && e.message));
       if (ctx && ctx.waitUntil) ctx.waitUntil(job);
       await securityAudit(env, req, { uid: who.uid, email: who.email }, "family_sos", true, { id, fid: who.fid, pos });
     }
-    return reply(env, req, { ok: true, id, fresh, t: now, source: "HP_KELUARGA" });
+    return reply(env, req, { ok: true, id, fresh, t: now, source: "HP_KELUARGA", sourceType: "family_hp", senderUid: who.uid });
   });
 }

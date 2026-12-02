@@ -121,3 +121,6 @@ CREATE INDEX IF NOT EXISTS idx_bk_presets_fid ON bukukas_presets(fid, sort_order
 -- v4.2.5 (migrasi 0011): state geofence real-time di server (anti-spam). entity_id = "u:<uid>" (HP keluarga) atau "gps-tracker" (motor).
 CREATE TABLE IF NOT EXISTS geofence_state (fid TEXT NOT NULL, entity_id TEXT NOT NULL, geofence_id TEXT NOT NULL, entity_kind TEXT, entity_name TEXT, inside INTEGER NOT NULL, cand INTEGER, cand_n INTEGER NOT NULL DEFAULT 0, cand_since INTEGER NOT NULL DEFAULT 0, last_change_at INTEGER NOT NULL DEFAULT 0, last_exit_alert_at INTEGER NOT NULL DEFAULT 0, last_enter_alert_at INTEGER NOT NULL DEFAULT 0, last_alert_at INTEGER NOT NULL DEFAULT 0, last_lat REAL, last_lng REAL, updated_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (fid, entity_id, geofence_id));
 CREATE INDEX IF NOT EXISTS idx_gfs_entity ON geofence_state(fid, entity_id);
+
+-- v4.2.6 (migrasi 0012): audit SOS — status Konfirmasi Aman (ack) + cooldown SOS kendaraan. scope "vehicle_gps" = ack; "cd:vehicle_gps:<tipe>" = cooldown.
+CREATE TABLE IF NOT EXISTS sos_ack_state (scope TEXT PRIMARY KEY, last_ack_at INTEGER NOT NULL DEFAULT 0, acked_alarm_ids TEXT NOT NULL DEFAULT '[]', last_notify_at INTEGER NOT NULL DEFAULT 0, last_alarm_id TEXT, acked_by TEXT, updated_at INTEGER NOT NULL DEFAULT 0);
