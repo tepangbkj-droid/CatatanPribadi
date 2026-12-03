@@ -24,6 +24,7 @@ import { getVehicleAck, recordVehicleAck, vehicleSuppressReason, claimVehicleCoo
 import { fcmReady, broadcast, clearActiveSos } from "./fcm.js";
 import { replayGuard } from "./replay.js";
 import { getLock, setLock, parkingLockTick } from "./parkinglock.js";
+import { captureTick, pruneCaptures, getCaptureStatus, setCaptureMode, CAPTURE_MODES } from "./cctv.js";   // v4.2.10 Geofence-Triggered CCTV Capture
 import { bioStatus, bioRegisterOptions, bioRegisterVerify, bioChallenge, bioDelete, bioVerifyAssertion } from "./biometric.js";
 import { rangeFromParams, dayStartMs, distM, parsePortalTrack, mergePoints, summarize, downsample, logTrackPoint, dbPoints, kmFromDb, dailyKm, pruneTrack } from "./track.js";
 
@@ -800,6 +801,17 @@ async function portalTrack(env, from, to) {
 }
 const histMem = new Map();      // cache isolate: rentang berjalan 30 dtk, hari yang sudah lewat 10 menit
 
+// ---------- v4.2.10: Geofence-Triggered CCTV Capture ----------
+// Terisolasi penuh: captureTick tidak pernah melempar error & dibatasi watchdog; dijalankan paralel dengan sisa siklus iopTick (mileage, pembersihan) dan baru di-await di akhir.
+// "SOS aktif" = ada darurat kendaraan yang belum ditutup (SOS tombol, aki dicabut, pengapian, anti-maling) — sumber yang sama dengan status.emergencies.
+function runCctvCapture(env, st) {
+  return captureTick(env, st, {
+    sosActive: async () => ((await emergenciesCached(env).catch(() => [])) || []).length > 0,
+    lock: () => getLock(env),
+    tg: { cfg: telegramConfig(env), text: telegram },
+  }).catch((e) => { console.error("iop cctv capture", e && e.message); return null; });
+}
+
 // ---------- cron ----------
 export async function iopTick(env) {
   if (!env.DB || !(await iopConfigured(env))) return;
@@ -822,8 +834,10 @@ export async function iopTick(env) {
     ]);
   }
   await alarmCheck(env, {}).catch((e) => console.error("iop alarms", e && e.error));
+  const capP = tickState ? runCctvCapture(env, tickState) : null;                  // setelah alarmCheck: SOS baru sudah tercatat; alarm/SOS tidak pernah menunggu klip CCTV
   if (new Date().getUTCMinutes() % 5 === 0) await readMileage(env, true).catch(() => {});
-  if (new Date().getUTCMinutes() === 7) { await env.DB.prepare("DELETE FROM processed_alarms WHERE created_at < ?").bind(Date.now() - 120 * 86400000).run().catch(() => {}); await pruneTrack(env, 180); }
+  if (new Date().getUTCMinutes() === 7) { await env.DB.prepare("DELETE FROM processed_alarms WHERE created_at < ?").bind(Date.now() - 120 * 86400000).run().catch(() => {}); await pruneTrack(env, 180); await pruneCaptures(env); }   // log + klip CCTV > 7 hari
+  if (capP) await capP;
 }
 
 // ---------- status eksekusi perintah (Cut-Off / Restore) ----------
@@ -1009,6 +1023,7 @@ async function buildStatus(env, who, fresh) {
     stationarySince: st.online ? (still && still.since || null) : null, emergencies: await activeEmergencies(env), alarms: await recentAlarms(env, 10),
     parking: { on: !!(park && park.on === true), mode: park && typeof park.on === "boolean" && !park.auto ? "manual" : "auto", armedAuto: !!(park && park.auto && park.on === true), virtual: !!(park && park.virtual), since: park && park.on === true ? park.at || null : null },
     parkingLock: await getLock(env),
+    cctvCapture: await getCaptureStatus(env, false).catch(() => null),
     sensors: { senalm: ctl.sensors && typeof ctl.sensors.senalm === "boolean" ? ctl.sensors.senalm : null, moving: ctl.sensors && typeof ctl.sensors.moving === "boolean" ? ctl.sensors.moving : null },
     safeZone: ctl.zone && ctl.zone.radius ? { radius: ctl.zone.radius, armed: !ctl.zone.alertedAt, alertedAt: ctl.zone.alertedAt || null, at: ctl.zone.at } : null,
     controls: { reboot: !!instrId(env, CTL_ACTIONS.REBOOT), senalm: !!instrId(env, CTL_ACTIONS.SENALM_ON), moving: !!instrId(env, CTL_ACTIONS.MOVING_ON) },
@@ -1067,6 +1082,17 @@ export async function handleIop(req, env, ctx) {
     const lock = await setLock(env, who, act, b.radiusM);
     await securityAudit(env, req, who, "parking_lock", true, { action: act, radiusM: lock.radiusM });
     return reply(env, req, { ok: true, lock });
+  });
+  if (path === "/api/device/cctv-capture") return wrap(req, env, req.method !== "GET", async (who) => {      // Rekam CCTV Otomatis: GET status (+5 log terakhir tanpa URL/kunci R2) | POST { mode: off|parking_or_sos|always_moving }
+    if (req.method === "GET") return reply(env, req, { ok: true, capture: await getCaptureStatus(env, true) });
+    if (req.method !== "POST") throw fail(405, "gunakan GET/POST", "method");
+    if (!CMD_ROLES(env, who)) throw fail(403, "akun ini tidak boleh mengubah Rekam CCTV Otomatis", "forbidden_role");
+    await rateLimit(env, "who:cctvcap:" + who.email, 10, 60);
+    const b = await readJson(req), mode = String(b.mode || "");
+    if (!CAPTURE_MODES.includes(mode)) throw fail(400, "mode harus off, parking_or_sos, atau always_moving", "bad_body");
+    await setCaptureMode(env, who, mode);
+    await securityAudit(env, req, who, "cctv_capture_mode", true, { mode });
+    return reply(env, req, { ok: true, capture: await getCaptureStatus(env, true) });
   });
   if (path === "/api/device/voice-recordings") return wrap(req, env, req.method !== "GET", async (who, u) => {   // unggah rekaman Sadap Suara -> R2 (AUDIO) + metadata D1
     if (req.method === "GET") return reply(env, req, await audioList(env, u.origin));
