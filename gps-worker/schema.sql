@@ -125,9 +125,8 @@ CREATE INDEX IF NOT EXISTS idx_gfs_entity ON geofence_state(fid, entity_id);
 -- v4.2.6 (migrasi 0012): audit SOS — status Konfirmasi Aman (ack) + cooldown SOS kendaraan. scope "vehicle_gps" = ack; "cd:vehicle_gps:<tipe>" = cooldown.
 CREATE TABLE IF NOT EXISTS sos_ack_state (scope TEXT PRIMARY KEY, last_ack_at INTEGER NOT NULL DEFAULT 0, acked_alarm_ids TEXT NOT NULL DEFAULT '[]', last_notify_at INTEGER NOT NULL DEFAULT 0, last_alarm_id TEXT, acked_by TEXT, updated_at INTEGER NOT NULL DEFAULT 0);
 
--- v4.2.10 (migrasi 0013): Geofence-Triggered CCTV Capture. Mode tangkap (off | parking_or_sos | always_moving), cooldown 10 menit per kamera, log ringan (dibersihkan > 7 hari).
-CREATE TABLE IF NOT EXISTS cctv_capture_state (id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL DEFAULT 'parking_or_sos' CHECK (mode IN ('off','parking_or_sos','always_moving')), updated_at INTEGER NOT NULL DEFAULT 0, updated_by TEXT);
-INSERT OR IGNORE INTO cctv_capture_state (id, mode, updated_at) VALUES (1, 'parking_or_sos', 0);
-CREATE TABLE IF NOT EXISTS cctv_capture_cooldown (camera_id TEXT PRIMARY KEY, last_at INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS cctv_capture_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, camera_id TEXT NOT NULL, camera_name TEXT, lat REAL, lng REAL, r2_key TEXT, stream_url TEXT, trigger_mode TEXT NOT NULL, created_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_cctv_capture_logs_at ON cctv_capture_logs(created_at);
+-- v4.3.0 (migrasi 0013): Geofence-Triggered CCTV Capture. Mode di kv "cctv_capture_mode" (JSON string; default "parking_or_sos"); cooldown di kv "cctv_cd:<camera_id>".
+INSERT OR IGNORE INTO kv (k, v, updated_at) VALUES ('cctv_capture_mode', '"parking_or_sos"', 0);
+CREATE TABLE IF NOT EXISTS cctv_capture_logs (id TEXT PRIMARY KEY, camera_id TEXT NOT NULL, camera_name TEXT, lat REAL, lng REAL, r2_key TEXT, stream_url TEXT, trigger_mode TEXT NOT NULL CHECK (trigger_mode IN ('parking_or_sos','always_moving')), created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_ccl_time ON cctv_capture_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ccl_cam ON cctv_capture_logs(camera_id, created_at DESC);

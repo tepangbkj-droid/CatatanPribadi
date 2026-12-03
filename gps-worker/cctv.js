@@ -27,9 +27,6 @@
 // Windy tidak habis; bila Windy gagal, data lama (stale) tetap dikirim.
 // =====================================================================================
 
-// ---- v4.2.10: Geofence-Triggered CCTV Capture (bagian bawah berkas ini: captureTick, getCaptureStatus, setCaptureMode, pruneCaptures) ----
-import { haversineM } from "./security.js";   // security.js tidak mengimpor modul lain => tidak menambah siklus impor
-
 const WINDY_URL = "https://api.windy.com/webcams/api/v3/webcams";
 const DEFAULT_NEARBY = "-6.4025,106.7942,50";
 const PAGE_SIZE = 50;
@@ -592,425 +589,293 @@ export async function handleCctv(req, env, ctx) {
 }
 
 // =====================================================================================
-// Geofence-Triggered CCTV Capture (v4.2.10)
-// Saat posisi segar GS10G ditarik (iopTick, tiap menit) dan mode memenuhi syarat, Worker mencari kamera CCTV publik AKTIF terdekat
-// (dataset cctv-data.json di GitHub Pages + CCTV_EXTRA) dalam radius <= 120 m, lalu (cooldown 10 menit per kamera, klaim atomik di D1):
-//   1) ambil manifest .m3u8 (validasi host CCTV_PROXY_HOSTS + anti-SSRF, redirect diperiksa per-hop, timeout <= 4 dtk),
-//   2) unduh 2 segmen .ts terakhir (maks 3 MB total; 1,5 MB per segmen), gabungkan, simpan ke R2 "AUDIO" di cctv-captures/...,
-//   3) kirim ke Telegram (lampiran klip bila ada) + tautan "Buka Live CCTV di Aplikasi", lalu catat ringan di cctv_capture_logs.
-// Mode (tabel cctv_capture_state): "off" | "parking_or_sos" (bawaan: Kunci Parkir Pintar aktif DAN bergerak, ATAU darurat/SOS kendaraan aktif) | "always_moving".
-// ATURAN EMAS: captureTick TIDAK PERNAH melempar error ke pemanggil dan dibatasi watchdog 25 dtk; kamera offline / host ditolak / R2 / Telegram
-// yang gagal hanya menghasilkan hasil { skipped | error } dan tidak boleh mengganggu siklus utama iopgps.js.
-// Keamanan: tidak menyentuh IMEI / nomor SIM / token IOPGPS; pesan error tidak memuat URL penuh; stream_url di log dibuang query string-nya.
+// v4.3.0  Geofence-Triggered CCTV Capture
+// Dipanggil dari iopTick (iopgps.js) setiap kali posisi segar GS10G ditarik. Semua jalur DIISOLASI: tidak ada exception yang keluar dari
+// geofenceCaptureTick(), dan kamera offline hanya berujung log konsol (tanpa URL, agar token query tidak bocor).
+// Tidak memakai IMEI / nomor SIM / token IOPGPS sama sekali: hanya koordinat, kecepatan, dan data kamera publik.
 // =====================================================================================
 export const CAPTURE_MODES = ["off", "parking_or_sos", "always_moving"];
-export const CAPTURE_DEFAULT_MODE = "parking_or_sos";
-export const CAPTURE_RADIUS_M = 120;
-export const CAPTURE_COOLDOWN_MS = 10 * 60 * 1000;
-const CAP_MANIFEST_TIMEOUT_MS = 4000;        // total untuk manifest (+ sub-playlist bila master)
-const CAP_SEGMENT_TIMEOUT_MS = 6000;         // total untuk unduh segmen
-const CAP_SEGMENTS = 2;
-const CAP_MAX_TOTAL_BYTES = 3 * 1024 * 1024; // batas total klip
-const CAP_MAX_SEG_BYTES = CAP_MAX_TOTAL_BYTES / CAP_SEGMENTS;
-const CAP_MAX_MANIFEST_BYTES = 256 * 1024;
+const CAP_DEFAULT_MODE = "parking_or_sos";
+const CAP_KV_MODE = "cctv_capture_mode";
+const CAP_RADIUS_M = 120;                    // radius kamera
+const CAP_COOLDOWN_MS = 10 * 60000;          // 10 menit per kamera
+const CAP_MANIFEST_TIMEOUT_MS = 4000;        // manifest .m3u8 (dan playlist varian) maks 4 dtk
+const CAP_SEGMENT_TIMEOUT_MS = 4000;         // per segmen .ts
+const CAP_TOTAL_BUDGET_MS = 14000;           // anggaran waktu satu tangkapan
+const CAP_MAX_BYTES = 3 * 1024 * 1024;       // total klip maks 3 MB
+const CAP_MAX_SEGMENTS = 2;
+const CAP_MANIFEST_MAX_BYTES = 256 * 1024;
 const CAP_RETENTION_MS = 7 * 86400000;
-const CAP_MOVING_KMH = 5;                    // sama dengan ambang Anti-Drift Parkir di iopgps.js
-const CAP_WATCHDOG_MS = 25000;
-const CAP_R2_PREFIX = "cctv-captures/";
-const CAP_DATA_TTL_MS = 6 * 3600000;
+const CAP_MIN_SPEED_KMH = 5;                 // di bawah ini dianggap diam
+const CAP_MAX_POS_AGE_S = 180;               // posisi lebih tua dari ini tidak dipakai
+const CAP_DEFAULT_HOSTS = ["dki-jkt.balitower.co.id", "cctv-jsc.balitower.co.id", "jakcctv.jakarta.go.id"];   // dipakai hanya bila env.CCTV_PROXY_HOSTS kosong
+const CAP_DEFAULT_PORTS = [7028, 8011];      // selain 443; bisa diganti lewat env.CCTV_PROXY_PORTS ("7028,8011")
+const CAP_DEFAULT_APP_URL = "https://tepangbkj-droid.github.io/CatatanPribadi/";   // ganti lewat env.APP_URL
 
-// ---------- host aman (cermin entry.js: CCTV_PROXY_HOSTS + wildcard bawaan + blokir IP privat) ----------
-const CAP_DEFAULT_HOSTS = ["atcsindonesia.com", "atcsindonesia.info", "balitower.co.id", "jasamarga.com", "pelindung.bandung.go.id", "transcode.baliprov.go.id", "cctv.asahankab.go.id"];
-const CAP_WILDCARD_HOSTS = ["*.atcsindonesia.com", "*.binamarga.pu.go.id", "*.jasamarga.com", "*.balitower.co.id", "*.jakarta.go.id"];
-const capNormHost = (x) => String(x || "").trim().toLowerCase().replace(/^\*\./, "").replace(/^\./, "").replace(/\.$/, "");
-let capHostCache = { key: null, list: [] };
-function capHostList(env) {
-  const raw = String((env && env.CCTV_PROXY_HOSTS) || "");
-  if (capHostCache.key === raw) return capHostCache.list;
-  const set = new Set(raw.split(",").map(capNormHost).filter(Boolean));
-  if (!set.size) CAP_DEFAULT_HOSTS.forEach((d) => set.add(capNormHost(d)));
-  CAP_WILDCARD_HOSTS.forEach((d) => set.add(capNormHost(d)));
-  capHostCache = { key: raw, list: Array.from(set) };
-  return capHostCache.list;
+const capErr = (status, code, msg) => Object.assign(new Error(msg), { httpStatus: status, code, error: msg });
+const MODE_LABEL = { parking_or_sos: "Siaga Parkir & SOS", always_moving: "Setiap Bergerak" };
+
+// ---------- keamanan host (anti-SSRF) ----------
+function proxyHosts(env) {
+  const list = String((env && env.CCTV_PROXY_HOSTS) || "").split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+  return list.length ? list : CAP_DEFAULT_HOSTS;
 }
-function capHostBlocked(hostname) {
-  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
-  if (!h) return true;
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan")) return true;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
-    const [a, b] = h.split(".").map(Number);
-    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-  }
-  if (h.includes(":")) return true;              // IPv6 literal: tidak dipakai kamera publik; tolak semuanya
-  return false;
+function proxyPorts(env) {
+  const list = String((env && env.CCTV_PROXY_PORTS) || "").split(/[\s,]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n < 65536);
+  return list.length ? list : CAP_DEFAULT_PORTS;
 }
-function capHostAllowed(env, hostname) {
-  const list = capHostList(env), h = String(hostname || "").toLowerCase().replace(/\.$/, "");
-  return !!h && list.some((d) => h === d || h.endsWith("." + d));
-}
-/** URL stream/segmen yang boleh diambil Worker: HANYA https, tanpa kredensial, host lolos whitelist & bukan alamat privat. null = ditolak. */
-export function capSafeUrl(env, raw, base) {
-  let u;
-  try { u = new URL(String(raw), base || undefined); } catch (e) { return null; }
+/** Hanya https, tanpa kredensial, hostname (bukan IP/localhost) yang ada di CCTV_PROXY_HOSTS, port 443 atau port daftar. Mengembalikan URL atau null. */
+export function captureUrlAllowed(env, raw) {
+  let u; try { u = new URL(String(raw)); } catch (e) { return null; }
   if (u.protocol !== "https:" || u.username || u.password) return null;
-  if (capHostBlocked(u.hostname) || !capHostAllowed(env, u.hostname)) return null;
-  return u;
+  const host = u.hostname.toLowerCase();
+  if (!host.includes(".") || host.includes(":") || host === "localhost" || /^[\d.]+$/.test(host) || host.endsWith(".")) return null;
+  if (u.port && !proxyPorts(env).includes(Number(u.port))) return null;
+  const ok = proxyHosts(env).some((h) => (h.startsWith("*.") ? host.endsWith(h.slice(1)) : host === h));
+  return ok ? u : null;
 }
-const capHost = (u) => { try { return new URL(u).hostname; } catch (e) { return "?"; } };
-const capStripQuery = (u) => { try { const x = new URL(u); return (x.origin + x.pathname).slice(0, 300); } catch (e) { return null; } };
 
-function capHeaders(u) {
-  const h = u.hostname.toLowerCase();
-  let origin = u.origin;
-  if (/(^|\.)jasamarga\.com$/.test(h)) origin = "https://www.jasamarga.com";
-  else if (/(^|\.)binamarga\.pu\.go\.id$/.test(h)) origin = "https://binamarga.pu.go.id";
-  else if (/(^|\.)(balitower\.co\.id|jakarta\.go\.id)$/.test(h)) origin = "https://jakcctv.jakarta.go.id";
-  return { "user-agent": JAK_UA, accept: "*/*", "accept-language": "id-ID,id;q=0.9", referer: origin + "/", origin };
-}
-/** fetch dengan redirect manual (maks 3 hop); tiap hop diperiksa ulang oleh capSafeUrl supaya whitelist tidak bisa dilewati lewat pengalihan. */
-async function capFetch(env, url, signal) {
-  let u = url;
-  for (let hop = 0; hop <= 3; hop++) {
-    const res = await fetch(u.href, { method: "GET", headers: capHeaders(u), redirect: "manual", signal });
-    const loc = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
-    if (!loc) return { res, url: u };
-    try { await res.body.cancel(); } catch (e) { /* abaikan */ }
-    const next = capSafeUrl(env, loc, u);
-    if (!next) throw new Error("pengalihan ke host tidak diizinkan: " + capHost(loc));
-    u = next;
+/** GET aman: host divalidasi di tiap lompatan redirect (maks 3), batas waktu keras + batas ukuran saat membaca badan respons. */
+async function capGet(env, raw, { timeoutMs, maxBytes, deadline }) {
+  let url = raw;
+  for (let hop = 0; hop < 3; hop++) {
+    const u = captureUrlAllowed(env, url);
+    if (!u) throw new Error("host tidak diizinkan");
+    const left = Math.min(timeoutMs, deadline - Date.now());
+    if (left < 300) throw new Error("anggaran waktu habis");
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), left);
+    try {
+      const r = await fetch(u.toString(), { redirect: "manual", signal: ctl.signal, headers: { "user-agent": JAK_UA, accept: "*/*" }, cf: { cacheTtl: 0 } });
+      if (r.status >= 300 && r.status < 400) {
+        const loc = r.headers.get("location"); try { if (r.body) await r.body.cancel(); } catch (e) { /* abaikan */ }
+        if (!loc) throw new Error("redirect tanpa Location");
+        url = new URL(loc, u).toString(); continue;
+      }
+      if (!r.ok) { try { if (r.body) await r.body.cancel(); } catch (e) { /* abaikan */ } throw new Error("HTTP " + r.status); }
+      const len = Number(r.headers.get("content-length"));
+      if (Number.isFinite(len) && len > maxBytes) { try { if (r.body) await r.body.cancel(); } catch (e) { /* abaikan */ } throw Object.assign(new Error("terlalu besar"), { tooBig: true }); }
+      if (!r.body) throw new Error("badan kosong");
+      const reader = r.body.getReader(), chunks = []; let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.length;
+        if (total > maxBytes) { try { await reader.cancel(); } catch (e) { /* abaikan */ } throw Object.assign(new Error("terlalu besar"), { tooBig: true }); }
+        chunks.push(value);
+      }
+      const bytes = new Uint8Array(total); let off = 0;
+      for (const c of chunks) { bytes.set(c, off); off += c.length; }
+      return { bytes, finalUrl: u.toString() };
+    } finally { clearTimeout(timer); }
   }
-  throw new Error("terlalu banyak pengalihan");
+  throw new Error("terlalu banyak redirect");
 }
-/** Baca body dengan batas byte keras. Mengembalikan Uint8Array atau null bila melebihi batas. */
-async function capReadBytes(res, maxBytes) {
-  const cl = Number(res.headers.get("content-length"));
-  if (Number.isFinite(cl) && cl > maxBytes) { try { await res.body.cancel(); } catch (e) { /* abaikan */ } return null; }
-  if (!res.body) return new Uint8Array(await res.arrayBuffer()).slice(0, maxBytes);
-  const rd = res.body.getReader(), chunks = []; let n = 0;
-  for (;;) {
-    const { done, value } = await rd.read();
-    if (done) break;
-    n += value.byteLength;
-    if (n > maxBytes) { try { await rd.cancel(); } catch (e) { /* abaikan */ } return null; }
-    chunks.push(value);
+
+// ---------- HLS ----------
+/** Parser m3u8 minimal. master -> varian diurutkan bandwidth naik; media -> daftar segmen; lainnya -> unsupported/invalid. */
+export function parseM3u8(text, baseUrl) {
+  const lines = String(text || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  if (!lines.length || !lines[0].startsWith("#EXTM3U")) return { kind: "invalid" };
+  const abs = (rel) => { try { return new URL(rel, baseUrl).toString(); } catch (e) { return null; } };
+  if (lines.some((l) => l.startsWith("#EXT-X-STREAM-INF"))) {
+    const variants = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue;
+      const bw = Number((lines[i].match(/BANDWIDTH=(\d+)/i) || [])[1]) || 0;
+      const next = lines.slice(i + 1).find((l) => !l.startsWith("#"));
+      const url = next ? abs(next) : null;
+      if (url) variants.push({ bw, url });
+    }
+    variants.sort((a, b) => a.bw - b.bw);
+    return { kind: "master", variants };
   }
-  const out = new Uint8Array(n); let o = 0;
-  for (const c of chunks) { out.set(c, o); o += c.byteLength; }
-  return out;
+  if (lines.some((l) => /^#EXT-X-KEY:/i.test(l) && !/METHOD=NONE/i.test(l))) return { kind: "unsupported", reason: "terenkripsi" };
+  if (lines.some((l) => l.startsWith("#EXT-X-MAP"))) return { kind: "unsupported", reason: "fMP4" };
+  const segments = [];
+  for (const l of lines) {
+    if (l.startsWith("#")) continue;
+    const url = abs(l);
+    if (url) segments.push({ url });
+  }
+  return { kind: "media", segments };
+}
+const isTsUrl = (u) => { try { return /\.ts$/i.test(new URL(u).pathname); } catch (e) { return false; } };
+
+/** Ambil manifest (+ playlist varian bila master), unduh <= 2 segmen .ts terakhir total <= 3 MB. Melempar bila manifest tak terjangkau (kamera offline). */
+async function captureClip(env, cam, deadline) {
+  const m1 = await capGet(env, cam.streamUrl, { timeoutMs: CAP_MANIFEST_TIMEOUT_MS, maxBytes: CAP_MANIFEST_MAX_BYTES, deadline });
+  let pl = parseM3u8(new TextDecoder().decode(m1.bytes), m1.finalUrl);
+  if (pl.kind === "master" && pl.variants.length) {
+    const m2 = await capGet(env, pl.variants[0].url, { timeoutMs: CAP_MANIFEST_TIMEOUT_MS, maxBytes: CAP_MANIFEST_MAX_BYTES, deadline });
+    pl = parseM3u8(new TextDecoder().decode(m2.bytes), m2.finalUrl);
+  }
+  if (pl.kind === "invalid") throw new Error("manifest bukan m3u8 valid");
+  if (pl.kind === "unsupported") return { bytes: null, segments: 0, reason: pl.reason };
+  if (pl.kind !== "media" || !pl.segments.length) return { bytes: null, segments: 0, reason: "tanpa segmen" };
+  const picked = pl.segments.slice(-CAP_MAX_SEGMENTS);
+  if (!picked.every((s) => isTsUrl(s.url))) return { bytes: null, segments: 0, reason: "segmen bukan .ts" };
+  const parts = []; let used = 0;
+  for (let i = picked.length - 1; i >= 0; i--) {                         // terbaru dulu; segmen lebih lama hanya bila masih muat
+    try {
+      const s = await capGet(env, picked[i].url, { timeoutMs: CAP_SEGMENT_TIMEOUT_MS, maxBytes: CAP_MAX_BYTES - used, deadline });
+      parts.unshift(s.bytes); used += s.bytes.length;
+    } catch (e) { if (!parts.length) return { bytes: null, segments: 0, reason: e && e.tooBig ? "segmen terlalu besar" : "segmen gagal diunduh" }; break; }
+  }
+  const out = new Uint8Array(used); let off = 0;
+  for (const p of parts) { out.set(p, off); off += p.length; }
+  return { bytes: out, segments: parts.length, reason: null };
 }
 
-// ---------- alamat stream: absolut, atau relatif "/api/proxy/cctv/<prefix>/..." (pemetaan sama dengan entry.js) ----------
-const CAP_PREFIX_UP = { bali: "https://transcode.baliprov.go.id", asahan: "https://cctv.asahankab.go.id", "binamarga-tol-cctv": "https://jmlive.jasamarga.com" };
-function capStreamCandidates(env, raw) {
-  const r = String(raw || "").trim();
-  if (!r) return [];
-  if (/^https?:\/\//i.test(r)) return [r];
-  const out = [], add = (b, p) => { try { const u = new URL(p, b).href; if (!out.includes(u)) out.push(u); } catch (e) { /* abaikan */ } };
-  const m = r.match(/^\/api\/proxy\/cctv\/([^\/?#]+)(\/[^?#]*)?(\?[^#]*)?/);
-  if (!m) return [];
-  let key = m[1]; try { key = decodeURIComponent(m[1]); } catch (e) { /* apa adanya */ }
-  let map = { ...CAP_PREFIX_UP };
-  if (env && env.CCTV_PREFIX_MAP) { try { Object.assign(map, JSON.parse(env.CCTV_PREFIX_MAP)); } catch (e) { /* JSON salah: abaikan */ } }
-  if (map[key.toLowerCase()]) add(map[key.toLowerCase()], (m[2] || "/") + (m[3] || ""));
-  const defs = String((env && env.CCTV_DEFAULT_UPSTREAMS) || "").split(",").map((x) => x.trim().replace(/\/+$/, "")).filter(Boolean);
-  (defs.length ? defs : ["https://atcsindonesia.com", "https://atcsindonesia.info"]).slice(0, 2).forEach((b) => add(b, r));
-  return out.slice(0, 3);
+// ---------- spasial ----------
+export function haversineM(lat1, lng1, lat2, lng2) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
 }
-const isM3u8Path = (raw) => /\.m3u8$/i.test(String(raw || "").split(/[?#]/)[0]);
-
-// ---------- dataset kamera (cctv-data.json, diparse sekali per isolate) ----------
-let capData = null, capDataFailAt = 0;
-const capOrigin = (env) => String((env && env.ALLOW_ORIGIN) || "").split(",")[0].trim().replace(/\/+$/, "");
-async function capLoadDataset(env) {
-  const now = Date.now();
-  if (capData && now - capData.at < CAP_DATA_TTL_MS) return capData;
-  if (capDataFailAt && now - capDataFailAt < 120000) throw new Error("dataset CCTV belum tersedia (percobaan ulang < 2 menit)");
-  const custom = String((env && env.CCTV_DATA_URL) || "").trim();
-  const url = custom && /^https:\/\//i.test(custom) ? custom : (capOrigin(env) ? capOrigin(env) + "/cctv-data.json" : "");
-  if (!url) throw new Error("ALLOW_ORIGIN belum diisi");
-  try {
-    const r = await fetch(url, { cf: { cacheTtl: 86400, cacheEverything: true }, signal: AbortSignal.timeout(8000) });
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    const d = await r.json();
-    if (!d || !Array.isArray(d.la) || !Array.isArray(d.ln) || !Array.isArray(d.u)) throw new Error("format cctv-data.json tidak dikenal");
-    capData = { at: now, la: d.la, ln: d.ln, t: d.t || [], i: d.i || [], u: d.u, s: typeof d.s === "string" ? d.s : "", n: Math.min(d.la.length, d.ln.length, d.u.length) };
-    capDataFailAt = 0;
-    return capData;
-  } catch (e) { capDataFailAt = now; throw e; }
-}
-/** Kamera aktif terdekat (<= radiusM) yang punya stream .m3u8. Status "1" di dataset = offline: dilewati. */
-function capNearest(env, d, extras, lat, lng, radiusM) {
+/** Kamera terdekat dalam radius (meter), atau null. */
+export function nearestCamera(cams, lat, lng, radiusM = CAP_RADIUS_M) {
   let best = null;
-  const dLat = radiusM / 111000, dLng = radiusM / (111000 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
-  for (let i = 0; i < d.n; i++) {
-    const cl = d.la[i], cn = d.ln[i];
-    if (Math.abs(cl - lat) > dLat || Math.abs(cn - lng) > dLng || d.s.charAt(i) === "1" || !d.u[i] || !isM3u8Path(d.u[i])) continue;
-    const m = haversineM({ lat, lng }, { lat: cl, lng: cn });
-    if (m <= radiusM && (!best || m < best.dist)) best = { id: String(d.i[i] || "ds-" + i).slice(0, 80), title: String(d.t[i] || "CCTV").slice(0, 120), lat: cl, lng: cn, dist: Math.round(m), streamRaw: String(d.u[i]) };
-  }
-  for (const c of extras || []) {
-    if (c.sourceType !== "hls" || !c.streamUrl) continue;
-    const m = haversineM({ lat, lng }, { lat: c.lat, lng: c.lng });
-    if (m <= radiusM && (!best || m < best.dist)) best = { id: String(c.id).slice(0, 80), title: String(c.title || "CCTV").slice(0, 120), lat: c.lat, lng: c.lng, dist: Math.round(m), streamRaw: String(c.streamUrl) };
-  }
+  for (const c of cams) { const d = haversineM(lat, lng, c.lat, c.lng); if (d <= radiusM && (!best || d < best.dist)) best = { cam: c, dist: d }; }
   return best;
 }
-
-// ---------- manifest + segmen ----------
-/** Parse playlist HLS. Mengembalikan { master:[{url,bw}] } atau { segments:[uri], flags:{enc,map} }. */
-function capParsePlaylist(text) {
-  const lines = String(text).split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-  if (!lines.length || !/^#EXTM3U/.test(lines[0])) return null;
-  if (lines.some((l) => l.startsWith("#EXT-X-STREAM-INF"))) {
-    const v = []; let bw = Infinity;
-    for (const l of lines) {
-      if (l.startsWith("#EXT-X-STREAM-INF")) { const m = l.match(/BANDWIDTH=(\d+)/i); bw = m ? Number(m[1]) : Infinity; }
-      else if (!l.startsWith("#")) { v.push({ url: l, bw }); bw = Infinity; }
-    }
-    return { master: v };
-  }
-  const enc = lines.some((l) => /^#EXT-X-KEY/i.test(l) && !/METHOD=NONE/i.test(l));
-  const map = lines.some((l) => /^#EXT-X-MAP/i.test(l));
-  return { segments: lines.filter((l) => !l.startsWith("#")), flags: { enc, map } };
-}
-/** Ambil playlist media (maks 1 tingkat master) di bawah SATU batas waktu <= 4 dtk. */
-async function capFetchManifest(env, candidates) {
-  const signal = AbortSignal.timeout(CAP_MANIFEST_TIMEOUT_MS);
-  let lastReason = "manifest_tidak_terjangkau", usable = 0;
-  for (const raw of candidates) {
-    const u0 = capSafeUrl(env, raw);
-    if (!u0) { lastReason = "host_ditolak"; continue; }
-    usable++;
-    try {
-      let { res, url } = await capFetch(env, u0, signal);
-      if (!res.ok) { try { await res.body.cancel(); } catch (e) { /* abaikan */ } lastReason = "manifest_http_" + res.status; continue; }
-      let b = await capReadBytes(res, CAP_MAX_MANIFEST_BYTES);
-      let pl = b ? capParsePlaylist(new TextDecoder().decode(b)) : null;
-      if (!pl) { lastReason = "manifest_tidak_valid"; continue; }
-      if (pl.master) {
-        const v = pl.master.filter((x) => x.url).sort((a, c) => a.bw - c.bw)[0];   // varian bitrate terendah: muat di batas 3 MB
-        const vu = v && capSafeUrl(env, v.url, url);
-        if (!vu) { lastReason = "varian_ditolak"; continue; }
-        ({ res, url } = await capFetch(env, vu, signal));
-        if (!res.ok) { try { await res.body.cancel(); } catch (e) { /* abaikan */ } lastReason = "varian_http_" + res.status; continue; }
-        b = await capReadBytes(res, CAP_MAX_MANIFEST_BYTES);
-        pl = b ? capParsePlaylist(new TextDecoder().decode(b)) : null;
-        if (!pl || !pl.segments) { lastReason = "manifest_tidak_valid"; continue; }
-      }
-      if (pl.flags.enc) { lastReason = "stream_terenkripsi"; continue; }
-      if (pl.flags.map) { lastReason = "fmp4_tidak_didukung"; continue; }
-      const ts = pl.segments.filter((x) => /\.ts$/i.test(x.split(/[?#]/)[0]));
-      if (!ts.length) { lastReason = "tanpa_segmen_ts"; continue; }
-      const segs = ts.slice(-CAP_SEGMENTS).map((x) => capSafeUrl(env, x, url));
-      if (segs.some((x) => !x)) { lastReason = "segmen_host_ditolak"; continue; }
-      return { ok: true, segs, mediaUrl: url.href };
-    } catch (e) { lastReason = e && e.name === "TimeoutError" ? "manifest_timeout" : "manifest_gagal"; }
-  }
-  return { ok: false, reason: usable ? lastReason : "host_ditolak" };
-}
-async function capFetchSegment(env, u, signal) {
-  try {
-    const { res } = await capFetch(env, u, signal);
-    if (!res.ok) { try { await res.body.cancel(); } catch (e) { /* abaikan */ } return null; }
-    if (/text\/|json|xml|html/i.test(res.headers.get("content-type") || "")) { try { await res.body.cancel(); } catch (e) { /* abaikan */ } return null; }
-    const b = await capReadBytes(res, CAP_MAX_SEG_BYTES);
-    return b && b.length > 188 && b[0] === 0x47 ? b : null;                      // byte sinkron MPEG-TS
-  } catch (e) { return null; }
-}
-async function capDownloadClip(env, segs) {
-  const signal = AbortSignal.timeout(CAP_SEGMENT_TIMEOUT_MS);
-  const parts = (await Promise.all(segs.map((u) => capFetchSegment(env, u, signal)))).filter(Boolean);
-  const total = parts.reduce((a, p) => a + p.length, 0);
-  if (!parts.length || total > CAP_MAX_TOTAL_BYTES) return null;
-  const out = new Uint8Array(total); let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
-  return { bytes: out, parts: parts.length };
+/** Kamera HLS aktif: katalog tertanam + hasil scraping yang sudah ada di memori isolate + CCTV_EXTRA. TIDAK men-scrape portal dari cron (hemat subrequest). */
+let capCams = { t: 0, list: null };
+function captureCameras(env) {
+  const now = Date.now();
+  if (capCams.list && now - capCams.t < 10 * 60000) return capCams.list;
+  const byRaw = new Map(catalogRaws().map((r) => [r.id, r]));
+  if (jakMem.data && Array.isArray(jakMem.data.raws)) for (const r of jakMem.data.raws) if (!byRaw.has(r.id)) byRaw.set(r.id, r);
+  const all = new Map();
+  [...STATIC_CAMERAS.map(normalize).filter(Boolean), ...resolveCoords([...byRaw.values()], env).cams, ...extraCameras(env).cams].forEach((c) => all.set(c.id, c));
+  capCams = { t: now, list: [...all.values()].filter((c) => c.sourceType === "hls" && c.streamUrl) };
+  return capCams.list;
 }
 
-// ---------- tabel & pengaturan ----------
-let capSchemaReady = false, capModeMem = { mode: null, at: 0 };
-async function capEnsureSchema(env) {
-  if (capSchemaReady || !env || !env.DB) return;
-  await env.DB.batch([
-    env.DB.prepare("CREATE TABLE IF NOT EXISTS cctv_capture_state (id INTEGER PRIMARY KEY CHECK (id = 1), mode TEXT NOT NULL DEFAULT 'parking_or_sos' CHECK (mode IN ('off','parking_or_sos','always_moving')), updated_at INTEGER NOT NULL DEFAULT 0, updated_by TEXT)"),
-    env.DB.prepare("INSERT OR IGNORE INTO cctv_capture_state (id, mode, updated_at) VALUES (1, 'parking_or_sos', 0)"),
-    env.DB.prepare("CREATE TABLE IF NOT EXISTS cctv_capture_cooldown (camera_id TEXT PRIMARY KEY, last_at INTEGER NOT NULL DEFAULT 0)"),
-    env.DB.prepare("CREATE TABLE IF NOT EXISTS cctv_capture_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, camera_id TEXT NOT NULL, camera_name TEXT, lat REAL, lng REAL, r2_key TEXT, stream_url TEXT, trigger_mode TEXT NOT NULL, created_at INTEGER NOT NULL)"),
-    env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_cctv_capture_logs_at ON cctv_capture_logs(created_at)"),
-  ]);
-  capSchemaReady = true;
+// ---------- D1: mode, cooldown, log, pembersihan ----------
+let capTblReady = false;
+async function ensureCaptureTable(env) {
+  if (capTblReady || !env.DB) return;
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS cctv_capture_logs (id TEXT PRIMARY KEY, camera_id TEXT NOT NULL, camera_name TEXT, lat REAL, lng REAL, r2_key TEXT, stream_url TEXT, trigger_mode TEXT NOT NULL CHECK (trigger_mode IN ('parking_or_sos','always_moving')), created_at INTEGER NOT NULL)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ccl_time ON cctv_capture_logs(created_at DESC)").run();
+  capTblReady = true;
 }
 export async function getCaptureMode(env) {
-  const now = Date.now();
-  if (capModeMem.mode && now - capModeMem.at < 15000) return capModeMem.mode;
-  let mode = CAPTURE_DEFAULT_MODE;
   try {
-    await capEnsureSchema(env);
-    const r = await env.DB.prepare("SELECT mode FROM cctv_capture_state WHERE id=1").first();
-    if (r && CAPTURE_MODES.includes(r.mode)) mode = r.mode;
-  } catch (e) { console.error("cctv capture mode", e && e.message); }
-  capModeMem = { mode, at: now };
+    const row = await env.DB.prepare("SELECT v FROM kv WHERE k=?").bind(CAP_KV_MODE).first();
+    if (row && row.v != null) { let v = row.v; try { v = JSON.parse(v); } catch (e) { /* nilai polos */ } if (CAPTURE_MODES.includes(v)) return v; }
+  } catch (e) { /* tabel belum ada: pakai default */ }
+  return CAP_DEFAULT_MODE;
+}
+export async function setCaptureMode(env, mode) {
+  if (!CAPTURE_MODES.includes(mode)) throw capErr(400, "bad_mode", "mode harus off, parking_or_sos, atau always_moving");
+  await env.DB.prepare("INSERT INTO kv(k,v,updated_at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at").bind(CAP_KV_MODE, JSON.stringify(mode), Date.now()).run();
   return mode;
 }
-export async function setCaptureMode(env, who, mode) {
-  if (!CAPTURE_MODES.includes(mode)) throw new Error("mode tidak dikenal");
-  await capEnsureSchema(env);
-  await env.DB.prepare("INSERT INTO cctv_capture_state(id,mode,updated_at,updated_by) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET mode=excluded.mode, updated_at=excluded.updated_at, updated_by=excluded.updated_by")
-    .bind(mode, Date.now(), String((who && who.email) || "").slice(0, 80) || null).run();
-  capModeMem = { mode, at: Date.now() }; capStatusMem = { at: 0, v: null };
-  return mode;
+/** Klaim cooldown secara atomik (UPSERT bersyarat): hanya satu eksekusi cron yang menang per kamera per 10 menit. */
+async function claimCooldown(env, camId, now) {
+  const r = await env.DB.prepare("INSERT INTO kv(k,v,updated_at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at WHERE CAST(kv.v AS INTEGER) <= ?")
+    .bind("cctv_cd:" + String(camId).slice(0, 80), String(now), now, now - CAP_COOLDOWN_MS).run();
+  return !!(r && r.meta && r.meta.changes > 0);
 }
-/** Status untuk frontend (tanpa URL stream, kunci R2, atau data sensitif). */
-let capStatusMem = { at: 0, v: null };
-export async function getCaptureStatus(env, withRecent) {
-  if (!withRecent && capStatusMem.v && Date.now() - capStatusMem.at < 20000) return capStatusMem.v;      // /api/device/status dipanggil sering: jangan baca D1 tiap kali
-  const out = { mode: await getCaptureMode(env), modes: CAPTURE_MODES, radiusM: CAPTURE_RADIUS_M, cooldownMin: CAPTURE_COOLDOWN_MS / 60000, last: null };
+export async function listCaptures(env, limit = 10) {
   try {
-    const q = await env.DB.prepare("SELECT camera_name, r2_key, trigger_mode, created_at FROM cctv_capture_logs ORDER BY created_at DESC LIMIT ?").bind(withRecent ? 5 : 1).all();
-    const rows = ((q && q.results) || []).map((r) => ({ at: r.created_at, camera: r.camera_name || "CCTV", clip: !!r.r2_key, trigger: r.trigger_mode }));
-    out.last = rows[0] || null;
-    if (withRecent) out.recent = rows;
-  } catch (e) { /* tabel belum ada: abaikan */ }
-  if (!withRecent) capStatusMem = { at: Date.now(), v: out };
-  return out;
+    await ensureCaptureTable(env);
+    const { results } = await env.DB.prepare("SELECT id, camera_id, camera_name, lat, lng, trigger_mode, created_at, r2_key IS NOT NULL AS has_clip FROM cctv_capture_logs ORDER BY created_at DESC LIMIT ?").bind(Math.max(1, Math.min(50, limit | 0))).all();
+    return (results || []).map((r) => ({ id: r.id, cameraId: r.camera_id, cameraName: r.camera_name, lat: r.lat, lng: r.lng, mode: r.trigger_mode, at: r.created_at, hasClip: !!r.has_clip }));
+  } catch (e) { return []; }
 }
-/** Hapus log > 7 hari beserta objek R2-nya (HANYA kunci berawalan cctv-captures/, rekaman suara tidak pernah tersentuh). Tidak melempar error. */
-export async function pruneCaptures(env) {
-  try {
-    if (!env || !env.DB) return;
-    await capEnsureSchema(env);
-    const cutoff = Date.now() - CAP_RETENTION_MS;
-    const q = await env.DB.prepare("SELECT id, r2_key FROM cctv_capture_logs WHERE created_at < ? LIMIT 200").bind(cutoff).all();
-    const rows = (q && q.results) || [];
-    if (rows.length) {
-      const keys = rows.map((r) => r.r2_key).filter((k) => typeof k === "string" && k.startsWith(CAP_R2_PREFIX));
-      if (env.AUDIO && keys.length) await env.AUDIO.delete(keys);
-      await env.DB.prepare("DELETE FROM cctv_capture_logs WHERE id IN (" + rows.map(() => "?").join(",") + ")").bind(...rows.map((r) => r.id)).run();
-    }
-    await env.DB.prepare("DELETE FROM cctv_capture_cooldown WHERE last_at < ?").bind(Date.now() - 86400000).run();
-    if (env.AUDIO) {                                                               // sapu objek yatim (log gagal tersimpan)
-      const l = await env.AUDIO.list({ prefix: CAP_R2_PREFIX, limit: 200 });
-      const old = ((l && l.objects) || []).filter((o) => o.key.startsWith(CAP_R2_PREFIX) && o.uploaded && new Date(o.uploaded).getTime() < cutoff).map((o) => o.key);
-      if (old.length) await env.AUDIO.delete(old);
-    }
-  } catch (e) { console.error("cctv capture prune", e && e.message); }
+/** Hapus log > 7 hari beserta objek R2-nya (dan penanda cooldown lama). Baris D1 baru dihapus bila R2 berhasil dihapus. */
+export async function pruneCctvCaptures(env) {
+  await ensureCaptureTable(env);
+  const cut = Date.now() - CAP_RETENTION_MS;
+  for (let i = 0; i < 5; i++) {
+    const { results } = await env.DB.prepare("SELECT id, r2_key FROM cctv_capture_logs WHERE created_at < ? LIMIT 90").bind(cut).all();
+    if (!results || !results.length) break;
+    const keys = results.map((r) => r.r2_key).filter(Boolean);
+    if (keys.length && env.AUDIO) await env.AUDIO.delete(keys);
+    await env.DB.prepare(`DELETE FROM cctv_capture_logs WHERE id IN (${results.map(() => "?").join(",")})`).bind(...results.map((r) => r.id)).run();
+    if (results.length < 90) break;
+  }
+  await env.DB.prepare("DELETE FROM kv WHERE substr(k,1,8)='cctv_cd:' AND updated_at < ?").bind(cut).run();
 }
 
-// ---------- cooldown 10 menit per kamera ----------
-const capCdMem = new Map();
-async function capClaimCooldown(env, camId, now) {
+// ---------- Telegram ----------
+async function sendClipTelegram(env, bytes, filename, caption) {
+  const token = env.TELEGRAM_BOT_TOKEN || env.TG_BOT_TOKEN, chat = env.TELEGRAM_CHAT_ID || env.TG_CHAT_ID;
+  if (!token || !chat) return false;
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 9000);
   try {
-    await capEnsureSchema(env);
-    const r = await env.DB.prepare("INSERT INTO cctv_capture_cooldown(camera_id,last_at) VALUES(?,?) ON CONFLICT(camera_id) DO UPDATE SET last_at=excluded.last_at WHERE cctv_capture_cooldown.last_at <= ?")
-      .bind(camId, now, now - CAPTURE_COOLDOWN_MS).run();
-    return !!(r && r.meta && r.meta.changes > 0);
-  } catch (e) {                                                                    // D1 bermasalah: cadangan memori isolate
-    const last = capCdMem.get(camId) || 0;
-    if (now - last < CAPTURE_COOLDOWN_MS) return false;
-    capCdMem.set(camId, now); if (capCdMem.size > 200) capCdMem.delete(capCdMem.keys().next().value);
-    return true;
-  }
+    const fd = new FormData();
+    fd.append("chat_id", String(chat)); fd.append("caption", caption.slice(0, 1000));
+    fd.append("document", new Blob([bytes], { type: "video/mp2t" }), filename);
+    const r = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, { method: "POST", body: fd, signal: ctl.signal });
+    if (!r.ok) console.error("cctv capture telegram HTTP", r.status);
+    return r.ok;
+  } catch (e) { console.error("cctv capture telegram", e && e.name); return false; } finally { clearTimeout(timer); }
 }
-
-// ---------- notifikasi Telegram ----------
-const capEsc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const CAP_TRIGGER_LABEL = { "parking_or_sos:sos": "SOS/darurat aktif", "parking_or_sos:parking": "Kunci Parkir Pintar aktif + motor bergerak", always_moving: "Motor bergerak" };
-/** tg = { cfg: telegramConfig(env), text: telegram } disuntikkan oleh iopgps.js (tanpa impor baru). Mengembalikan { ok, sent }. */
-async function capNotify(env, tg, cam, trigger, clip, st) {
-  if (!tg || !tg.cfg || tg.cfg.missing.length) return { ok: false, sent: 0, error: "telegram_belum_dikonfigurasi" };
-  const o = capOrigin(env), tz = Number(env.TIMEZONE) || 7;
-  const when = new Date(Date.now() + tz * 3600000).toISOString().slice(0, 16).replace("T", " ");
-  const lines = [
-    "CCTV otomatis: motor melintas dekat kamera",
-    capEsc(cam.title) + " (±" + cam.dist + " m)",
-    "Pemicu: " + (CAP_TRIGGER_LABEL[trigger] || trigger),
-    clip ? "Klip: " + clip.parts + " segmen, " + Math.max(1, Math.round(clip.bytes.length / 1024)) + " KB (.ts, putar dengan VLC / MX Player)" : "Klip tidak tersedia (kamera offline atau format tidak didukung). Buka live CCTV lewat tautan di bawah.",
-    when + " WIB",
-  ];
-  const buttons = [];
-  if (o) buttons.push([{ text: "Buka Live CCTV di Aplikasi", url: o + "/?cctv=1&lat=" + cam.lat + "&lon=" + cam.lng }]);
-  buttons.push([{ text: "Buka Peta", url: "https://maps.google.com/?q=" + cam.lat + "," + cam.lng }]);
-  const caption = lines.join("\n").slice(0, 1000);
-  if (clip) {
-    const fname = "cctv-" + (cam.id.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24) || "cam") + "-" + Date.now() + ".ts";
-    const rs = await Promise.all(tg.cfg.ids.map(async (chat) => {
-      try {
-        const f = new FormData();
-        f.append("chat_id", chat); f.append("caption", caption); f.append("parse_mode", "HTML");
-        f.append("reply_markup", JSON.stringify({ inline_keyboard: buttons }));
-        f.append("document", new Blob([clip.bytes], { type: "video/mp2t" }), fname);
-        const r = await fetch("https://api.telegram.org/bot" + tg.cfg.token + "/sendDocument", { method: "POST", body: f, signal: AbortSignal.timeout(15000) });
-        return r.ok;
-      } catch (e) { return false; }
-    }));
-    const sent = rs.filter(Boolean).length;
-    if (sent) return { ok: true, sent, clip: true };
-  }
-  const t = await tg.text(env, caption + (clip ? "\n(klip gagal terkirim ke Telegram)" : ""), { html: true, buttons, detail: true });
-  return { ok: !!(t && t.ok), sent: (t && t.sent) || 0, clip: false };
+const wib = (ms) => new Date(ms + 7 * 3600000).toISOString().replace("T", " ").slice(0, 16) + " WIB";
+function liveLink(env, camId) {
+  try { const base = isHttps(env.APP_URL) ? env.APP_URL : CAP_DEFAULT_APP_URL; const u = new URL(base); u.searchParams.set("cctv", camId); return u.toString(); } catch (e) { return CAP_DEFAULT_APP_URL; }
 }
 
 // ---------- pemicu utama ----------
-/**
- * st  = status segar GS10G dari refreshState (lat, lng, speed, online, ...). opt = { sosActive:boolean|()=>Promise<boolean>, lock:()=>Promise<{on,armed,radiusM,lastDistM}>, tg:{cfg,text} }.
- * Mengembalikan ringkasan { skipped | captured, ... } tanpa data sensitif. TIDAK PERNAH melempar error.
- */
-export async function captureTick(env, st, opt) {
-  let timer;
-  const guard = new Promise((res) => { timer = setTimeout(() => res({ skipped: "watchdog_timeout" }), CAP_WATCHDOG_MS); });
-  try { return await Promise.race([captureInner(env, st, opt || {}), guard]); }
-  catch (e) { console.error("cctv capture", e && e.name, String((e && e.message) || "").slice(0, 120)); return { error: "gagal" }; }
-  finally { clearTimeout(timer); }
+/** Gerbang mode (murni, mudah diuji). s = { moving, parkingLockActive, sosActive } */
+export function captureAllowed(mode, s) {
+  if (mode === "always_moving") return !!s.moving;
+  if (mode === "parking_or_sos") return !!s.sosActive || (!!s.parkingLockActive && !!s.moving);
+  return false;
 }
-async function captureInner(env, st, opt) {
-  if (!env || !env.DB) return { skipped: "no_db" };
-  const mode = await getCaptureMode(env);
-  if (mode === "off") return { skipped: "off" };
-  const lat = Number(st && st.lat), lng = Number(st && st.lng);
-  if (!st || !st.online || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) return { skipped: "no_fresh_position" };
-  const moving = (Number(st.speed) || 0) >= CAP_MOVING_KMH;
-  let trigger = null;
-  if (mode === "always_moving") { if (moving) trigger = "always_moving"; }
-  else if (await Promise.resolve(typeof opt.sosActive === "function" ? opt.sosActive() : opt.sosActive).catch(() => false)) trigger = "parking_or_sos:sos";   // SOS/darurat aktif: tidak perlu bergerak (maling bisa berhenti di depan kamera)
-  else if (typeof opt.lock === "function") {
-    const lk = await Promise.resolve(opt.lock()).catch(() => null);
-    const breached = !!(lk && lk.armed && Number(lk.lastDistM) > Number(lk.radiusM));
-    if (lk && lk.on === true && (moving || breached)) trigger = "parking_or_sos:parking";
-  }
-  if (!trigger) return { skipped: "mode_tidak_memenuhi_syarat", mode };
-
-  const d = await capLoadDataset(env).catch((e) => { console.error("cctv capture dataset", String((e && e.message) || "").slice(0, 100)); return null; });
-  let extras = []; try { extras = extraCameras(env).cams; } catch (e) { extras = []; }
-  if (!d && !extras.length) return { skipped: "dataset_tidak_tersedia" };
-  const cam = capNearest(env, d || { n: 0, la: [], ln: [], u: [], s: "", t: [], i: [] }, extras, lat, lng, CAPTURE_RADIUS_M);
-  if (!cam) return { skipped: "tidak_ada_kamera_120m" };
-  const now = Date.now();
-  if (!(await capClaimCooldown(env, cam.id, now))) return { skipped: "cooldown", camera: cam.title };
-
-  // ---- ambil klip (gagal apa pun => tetap kirim notifikasi tautan live) ----
-  let clip = null, reason = null, streamForLog = null;
+/**
+ * st   = state posisi segar dari refreshState (lat, lng, speed, online, ageSec).
+ * deps = { telegram(env, text), gate: async () => ({ parkingLockActive, sosActive }) }   (disuplai iopgps.js)
+ * Tidak pernah melempar. Mengembalikan ringkasan { captured|skipped, ... } untuk uji/log.
+ */
+export async function geofenceCaptureTick(env, st, deps = {}) {
   try {
-    const cands = capStreamCandidates(env, cam.streamRaw);
-    streamForLog = capStripQuery(cands[0] || "");
-    const mf = await capFetchManifest(env, cands);
-    if (mf.ok) { clip = await capDownloadClip(env, mf.segs); if (!clip) reason = "segmen_gagal"; }
-    else reason = mf.reason;
-  } catch (e) { reason = "capture_gagal"; }
+    if (!env.DB || !st || !st.online) return { skipped: "offline" };
+    const lat = Number(st.lat), lng = Number(st.lng);
+    if (!okCoord(lat, lng)) return { skipped: "no_position" };
+    if (st.ageSec !== undefined && st.ageSec !== null && Number(st.ageSec) > CAP_MAX_POS_AGE_S) return { skipped: "stale" };
+    const mode = await getCaptureMode(env);
+    if (mode === "off") return { skipped: "off" };
+    const hit = nearestCamera(captureCameras(env), lat, lng, CAP_RADIUS_M);
+    if (!hit) return { skipped: "no_camera" };
+    const moving = Number(st.speed) >= CAP_MIN_SPEED_KMH;
+    if (mode === "always_moving" && !moving) return { skipped: "not_moving" };
+    if (mode === "parking_or_sos") {
+      const g = deps.gate ? await deps.gate().catch(() => ({})) : {};
+      if (!captureAllowed(mode, { moving, parkingLockActive: g.parkingLockActive, sosActive: g.sosActive })) return { skipped: "gate" };
+    }
+    const now = Date.now();
+    if (!(await claimCooldown(env, hit.cam.id, now))) return { skipped: "cooldown" };
 
-  let r2Key = null;
-  if (clip && env.AUDIO) {
+    const cam = hit.cam, dist = Math.round(hit.dist), deadline = now + CAP_TOTAL_BUDGET_MS;
+    let clip;
+    try { clip = await captureClip(env, cam, deadline); }
+    catch (e) { console.error("cctv capture kamera tak terjangkau", cam.id, e && e.message); return { skipped: "camera_unreachable", camera: cam.id }; }
+
+    await ensureCaptureTable(env);
+    let r2Key = null;
+    if (clip.bytes && clip.bytes.length && env.AUDIO) {
+      const slugId = slug(cam.id) || "cam";
+      r2Key = `cctv-captures/${new Date(now).toISOString().slice(0, 10)}/${slugId}-${now}.ts`;
+      try { await env.AUDIO.put(r2Key, clip.bytes, { httpMetadata: { contentType: "video/mp2t" }, customMetadata: { camera: cam.id.slice(0, 80), mode } }); }
+      catch (e) { console.error("cctv capture r2", e && e.message); r2Key = null; }
+    }
     try {
-      const dt = new Date(now), pad = (n) => String(n).padStart(2, "0");
-      r2Key = CAP_R2_PREFIX + dt.getUTCFullYear() + "/" + pad(dt.getUTCMonth() + 1) + "/" + pad(dt.getUTCDate()) + "/" + (cam.id.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 48) || "cam") + "-" + now + ".ts";
-      await env.AUDIO.put(r2Key, clip.bytes, { httpMetadata: { contentType: "video/mp2t" }, customMetadata: { camera: cam.id.slice(0, 80), trigger } });
-    } catch (e) { r2Key = null; console.error("cctv capture r2", String((e && e.message) || "").slice(0, 100)); }
+      await env.DB.prepare("INSERT INTO cctv_capture_logs(id,camera_id,camera_name,lat,lng,r2_key,stream_url,trigger_mode,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(), cam.id, cam.title, +lat.toFixed(6), +lng.toFixed(6), r2Key, cam.streamUrl, mode, now).run();
+    } catch (e) { console.error("cctv capture log", e && e.message); }
+
+    const title = String(cam.title).replace(/[<>&]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+    const text = `CCTV ATCS: ${title}\nMotor melintas sekitar ${dist} m dari kamera${cam.approx ? " (koordinat kamera perkiraan)" : ""}.\nPemicu: ${MODE_LABEL[mode] || mode}, ${wib(now)}\n${clip.bytes ? `Klip: ${clip.segments} segmen terakhir (${Math.round(clip.bytes.length / 1024)} KB), format .ts` : `Klip tidak tersedia (${clip.reason || "gagal"})`}\nBuka live: ${liveLink(env, cam.id)}`;
+    let sent = false;
+    if (clip.bytes && clip.bytes.length) sent = await sendClipTelegram(env, clip.bytes, `cctv-${slug(cam.id) || "cam"}-${now}.ts`, text);
+    if (!sent && deps.telegram) await Promise.resolve(deps.telegram(env, text)).catch((e) => console.error("cctv capture telegram teks", e && e.message));
+    return { captured: true, camera: cam.id, distM: dist, clip: !!clip.bytes, stored: !!r2Key, sentWithClip: sent };
+  } catch (e) {
+    console.error("cctv capture", e && e.name, e && e.message);
+    return { skipped: "error" };
   }
-  let tgRes = { ok: false, sent: 0 };
-  try { tgRes = await capNotify(env, opt.tg, cam, trigger, clip, st); } catch (e) { console.error("cctv capture telegram", String((e && e.message) || "").slice(0, 100)); }
-  try {
-    await env.DB.prepare("INSERT INTO cctv_capture_logs(camera_id,camera_name,lat,lng,r2_key,stream_url,trigger_mode,created_at) VALUES(?,?,?,?,?,?,?,?)")
-      .bind(cam.id, cam.title, +lat.toFixed(6), +lng.toFixed(6), r2Key, streamForLog, trigger, now).run();
-  } catch (e) { console.error("cctv capture log", String((e && e.message) || "").slice(0, 100)); }
-  console.log("cctv capture", JSON.stringify({ camera: cam.title, dist: cam.dist, trigger, clip: !!clip, r2: !!r2Key, tg: !!tgRes.ok, reason }));
-  return { captured: true, camera: cam.title, distM: cam.dist, trigger, clip: !!clip, stored: !!r2Key, telegram: !!tgRes.ok, reason };
 }

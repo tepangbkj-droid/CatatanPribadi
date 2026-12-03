@@ -1,6 +1,7 @@
 package id.bukukas.app;
 
 import android.app.NotificationManager;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
@@ -8,7 +9,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Log;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebViewClient;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginHandle;
 import ee.forgr.capacitor.social.login.GoogleProvider;
@@ -21,9 +25,61 @@ public class MainActivity extends BridgeActivity implements ModifiedMainActivity
         registerPlugin(FamilyLocationPlugin.class);
         super.onCreate(savedInstanceState);
         try { getBridge().getWebView().addJavascriptInterface(new AndroidBridge(getApplicationContext(), this, getBridge().getWebView()), "AndroidBridge"); } catch (Exception e) { Log.w("AndroidBridge", "gagal dipasang"); }
+        installMapsLinkHandler();                          // tombol "Navigasi Google Maps (Motor)": teruskan ke aplikasi Google Maps
         AppMessagingService.createChannels(this);          // channel SOS alarm + kabar keluarga (IMPORTANCE_HIGH)
         wakeIfSos(getIntent());
         askFullScreenIntentPermission();
+    }
+
+    /**
+     * Tombol "Navigasi Google Maps (Motor)" membuka https://www.google.com/maps/dir/?api=1&destination=..&travelmode=two-wheeler.
+     * Hanya tautan Google Maps (https://www.google.com|maps.google.com/maps... atau skema google.navigation:) yang diteruskan
+     * sebagai intent ke aplikasi Google Maps terpasang; selain itu perilaku bawaan Capacitor tidak diubah.
+     */
+    private void installMapsLinkHandler() {
+        try {
+            getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    if (request != null && openGoogleMapsExternally(request.getUrl())) return true;
+                    return super.shouldOverrideUrlLoading(view, request);
+                }
+
+                @Override
+                @SuppressWarnings("deprecation")
+                public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                    if (url != null && openGoogleMapsExternally(Uri.parse(url))) return true;
+                    return super.shouldOverrideUrlLoading(view, url);
+                }
+            });
+        } catch (Throwable t) { Log.w("MapsLink", "handler gagal dipasang"); }
+    }
+
+    private static boolean isGoogleMapsUri(Uri u) {
+        if (u == null || u.getScheme() == null) return false;
+        String sc = u.getScheme().toLowerCase(java.util.Locale.ROOT);
+        if ("google.navigation".equals(sc)) return true;
+        if (!"https".equals(sc)) return false;
+        String host = u.getHost() == null ? "" : u.getHost().toLowerCase(java.util.Locale.ROOT);
+        String path = u.getPath() == null ? "" : u.getPath();
+        return ("www.google.com".equals(host) || "google.com".equals(host) || "maps.google.com".equals(host)) && (path.equals("/maps") || path.startsWith("/maps/"));
+    }
+
+    /** true bila tautan Google Maps dan sudah diteruskan ke aplikasi eksternal (WebView tidak ikut menavigasi). */
+    private boolean openGoogleMapsExternally(Uri u) {
+        if (!isGoogleMapsUri(u)) return false;
+        Intent in = new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            in.setPackage("com.google.android.apps.maps");   // utamakan aplikasi Google Maps
+            startActivity(in);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            try {
+                in.setPackage(null);                          // Maps tidak terpasang: biarkan Android memilih (browser)
+                startActivity(in);
+                return true;
+            } catch (Exception e2) { return false; }
+        } catch (Exception e) { return false; }
     }
 
     /** Hasil dialog izin POST_NOTIFICATIONS dari EmergencyConfig (tombol "Aktifkan Notifikasi SOS" di WebView). */

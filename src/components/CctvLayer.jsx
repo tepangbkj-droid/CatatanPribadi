@@ -6,8 +6,11 @@
 //   ready          true setelah event "load" peta
 //   onFocusCamera  () => void   dipanggil sebelum peta terbang ke kamera (agar mode ikuti motor dilepas)
 //   className      kelas Tailwind posisi wadah kontrol (default: kiri atas)
+//   captureApi     (opsional) { get: () => Promise<string>, set: (mode) => Promise<string> } -> saklar "Rekam CCTV Otomatis".
+//                  Disuplai induk agar komponen tidak menebak URL Worker / token login. Untuk GET /api/device/cctv-capture ambil `mode`;
+//                  untuk POST kirim { mode } lalu kembalikan `mode`. Tanpa prop ini, saklar tidak ditampilkan. Sebaiknya di-memo (useMemo) oleh induk.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CctvPlayerModal from "./CctvPlayerModal";
 import { CCTV_ATCS, CCTV_GROUPS, filterCctv, hasLive } from "../data/cctvAtcsData";
 
@@ -15,6 +18,12 @@ const SRC = "cctv-atcs";
 const L_HALO = "cctv-atcs-halo";
 const L_DOT = "cctv-atcs-dot";
 const reduceMotion = () => typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const CAPTURE_OPTIONS = [
+  { key: "off", label: "Nonaktif", hint: "Tidak merekam otomatis." },
+  { key: "parking_or_sos", label: "Siaga Parkir & SOS", hint: "Hanya saat Kunci Parkir Pintar aktif dan motor bergerak, atau saat SOS aktif. Hemat kuota." },
+  { key: "always_moving", label: "Setiap Bergerak", hint: "Setiap motor melintas dekat kamera (radius 120 m, jeda 10 menit per kamera). Lebih boros kuota." },
+];
 
 const toGeoJson = (list) => ({
   type: "FeatureCollection",
@@ -25,14 +34,44 @@ const toGeoJson = (list) => ({
   })),
 });
 
-export default function CctvLayer({ map, ready, onFocusCamera, className = "left-3 top-3" }) {
+export default function CctvLayer({ map, ready, onFocusCamera, captureApi, className = "left-3 top-3" }) {
   const [enabled, setEnabled] = useState(false);
   const [open, setOpen] = useState(false);
   const [grup, setGrup] = useState("semua");
   const [selected, setSelected] = useState(null);
+  const [captureMode, setCaptureMode] = useState(null);   // null = belum dimuat
+  const [captureBusy, setCaptureBusy] = useState(false);
+  const [captureErr, setCaptureErr] = useState("");
+  const apiRef = useRef(captureApi);
+  apiRef.current = captureApi;
+  const hasCaptureApi = !!captureApi;
 
   const list = useMemo(() => filterCctv(grup), [grup]);
   const byId = useMemo(() => new Map(CCTV_ATCS.map((c) => [c.id, c])), []);
+
+  // ---- mode Rekam CCTV Otomatis: dimuat saat panel dibuka ----
+  useEffect(() => {
+    if (!open || !hasCaptureApi) return undefined;
+    let alive = true;
+    setCaptureErr("");
+    Promise.resolve(apiRef.current.get())
+      .then((m) => { if (alive && CAPTURE_OPTIONS.some((o) => o.key === m)) setCaptureMode(m); })
+      .catch(() => { if (alive) setCaptureErr("Pengaturan rekam CCTV gagal dimuat."); });
+    return () => { alive = false; };
+  }, [open, hasCaptureApi]);
+
+  const chooseCapture = useCallback(async (key) => {
+    if (captureBusy || key === captureMode || !apiRef.current) return;
+    const prev = captureMode;
+    setCaptureBusy(true); setCaptureErr(""); setCaptureMode(key);   // optimistis, dibatalkan bila gagal
+    try {
+      const saved = await apiRef.current.set(key);
+      if (CAPTURE_OPTIONS.some((o) => o.key === saved)) setCaptureMode(saved);
+    } catch (e) {
+      setCaptureMode(prev);
+      setCaptureErr("Gagal menyimpan. Hanya pemilik yang dapat mengubah mode ini.");
+    } finally { setCaptureBusy(false); }
+  }, [captureBusy, captureMode]);
 
   // ---- pasang source + layer sekali ----
   useEffect(() => {
@@ -160,6 +199,36 @@ export default function CctvLayer({ map, ready, onFocusCamera, className = "left
                 </li>
               ))}
             </ul>
+
+            {hasCaptureApi && (
+              <div className="mt-3 border-t border-slate-200 pt-3" role="radiogroup" aria-label="Rekam CCTV Otomatis">
+                <p className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="3" fill="currentColor" />
+                  </svg>
+                  Rekam CCTV Otomatis
+                </p>
+                <div className="mt-2 space-y-1">
+                  {CAPTURE_OPTIONS.map((o) => {
+                    const on = captureMode === o.key;
+                    return (
+                      <button
+                        key={o.key} type="button" role="radio" aria-checked={on} disabled={captureBusy || captureMode === null}
+                        onClick={() => chooseCapture(o.key)}
+                        className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-600 disabled:opacity-60 ${on ? "bg-sky-700 text-white" : "bg-slate-100 text-slate-800 ring-1 ring-slate-300 active:bg-slate-200"}`}
+                      >
+                        <span className={`h-3.5 w-3.5 shrink-0 rounded-full border-2 ${on ? "border-white bg-white" : "border-slate-500"}`} aria-hidden="true" />
+                        {o.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-xs text-slate-600" aria-live="polite">
+                  {captureMode === null ? "Memuat..." : (CAPTURE_OPTIONS.find((o) => o.key === captureMode) || {}).hint}
+                </p>
+                {captureErr && <p role="alert" className="mt-1 text-xs font-medium text-red-700">{captureErr}</p>}
+              </div>
+            )}
           </div>
         )}
       </div>

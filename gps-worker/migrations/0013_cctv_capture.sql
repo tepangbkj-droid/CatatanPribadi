@@ -1,35 +1,23 @@
--- 0013: Geofence-Triggered CCTV Capture (v4.2.10).
--- Saat motor melintas <= 120 m dari kamera CCTV publik, Worker mengambil 2 segmen HLS (.ts) terakhir (maks 3 MB) -> R2 "AUDIO" (cctv-captures/...) + Telegram.
---   cctv_capture_state    : satu baris pengaturan mode tangkap.
---       mode "off"            = nonaktif
---       mode "parking_or_sos" = (bawaan) hanya saat Kunci Parkir Pintar aktif DAN motor bergerak, ATAU saat ada darurat/SOS kendaraan aktif (hemat kuota Worker & R2)
---       mode "always_moving"  = setiap kali motor bergerak melewati kamera
---   cctv_capture_cooldown : cooldown 10 menit PER KAMERA (klaim atomik di D1, aman walau isolate cron berganti-ganti).
---   cctv_capture_logs     : log ringan. trigger_mode = "parking_or_sos:sos" | "parking_or_sos:parking" | "always_moving". Dibersihkan otomatis > 7 hari (baris + objek R2).
--- Jalankan SEKALI: npx wrangler d1 migrations apply gps-db --remote   (Worker juga membuat tabel ini otomatis saat pertama dipakai bila migrasi belum sempat dijalankan.)
--- Tidak ada IMEI / nomor SIM / token IOPGPS di tabel mana pun di sini.
-CREATE TABLE IF NOT EXISTS cctv_capture_state (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  mode TEXT NOT NULL DEFAULT 'parking_or_sos' CHECK (mode IN ('off','parking_or_sos','always_moving')),
-  updated_at INTEGER NOT NULL DEFAULT 0,
-  updated_by TEXT
-);
-INSERT OR IGNORE INTO cctv_capture_state (id, mode, updated_at) VALUES (1, 'parking_or_sos', 0);
+-- 0013: Geofence-Triggered CCTV Capture (v4.3.0). Aman dijalankan berulang.
+--   wrangler d1 execute <DB> --remote --file=gps-worker/migrations/0013_cctv_capture.sql
+-- Mode tangkap disimpan di tabel kv (state) sebagai string JSON:
+--   "off"            : nonaktif
+--   "parking_or_sos" : otomatis hanya saat Kunci Parkir Pintar aktif DAN motor bergerak, atau saat SOS aktif (hemat kuota; default)
+--   "always_moving"  : setiap motor bergerak melewati kamera CCTV publik (radius 120 m, cooldown 10 menit per kamera)
+INSERT OR IGNORE INTO kv (k, v, updated_at) VALUES ('cctv_capture_mode', '"parking_or_sos"', 0);
 
-CREATE TABLE IF NOT EXISTS cctv_capture_cooldown (
-  camera_id TEXT PRIMARY KEY,
-  last_at INTEGER NOT NULL DEFAULT 0
-);
-
+-- Log ringan tangkapan. lat/lng = posisi MOTOR saat tangkapan. r2_key NULL = klip tidak tersedia (hanya tautan live dikirim).
+-- Dibersihkan otomatis > 7 hari oleh cron (pruneCctvCaptures: baris D1 + objek R2). Cooldown per kamera memakai kv "cctv_cd:<camera_id>".
 CREATE TABLE IF NOT EXISTS cctv_capture_logs (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT PRIMARY KEY,
   camera_id TEXT NOT NULL,
   camera_name TEXT,
-  lat REAL,                       -- posisi motor saat kejadian
+  lat REAL,
   lng REAL,
-  r2_key TEXT,                    -- NULL = klip tidak berhasil diambil (kamera offline/tidak didukung); notifikasi tetap dikirim
-  stream_url TEXT,                -- URL stream publik kamera TANPA query string
-  trigger_mode TEXT NOT NULL,
+  r2_key TEXT,
+  stream_url TEXT,
+  trigger_mode TEXT NOT NULL CHECK (trigger_mode IN ('parking_or_sos','always_moving')),
   created_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_cctv_capture_logs_at ON cctv_capture_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_ccl_time ON cctv_capture_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ccl_cam ON cctv_capture_logs(camera_id, created_at DESC);

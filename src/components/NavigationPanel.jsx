@@ -1,15 +1,19 @@
 // src/components/NavigationPanel.jsx
 // Panel navigasi: belokan berikutnya, sisa jarak/waktu, perkiraan tiba, dan daftar langkah.
-// Props: route, progress (hasil navProgress), loading, error, rerouting, onCancel, onRetry
+// Props: route, progress (hasil navProgress), loading, error, rerouting, onCancel, onRetry, destination ({lat, lon} untuk tombol Google Maps mode motor)
 
 import { useState } from "react";
 import { fmtDistance, fmtDuration } from "../services/valhallaRouting";
+import { buildGmapsMotorUrl, openGmapsMotor } from "../utils/gmapsNav";
 
 const etaText = (sec) =>
   new Date(Date.now() + sec * 1000).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Jakarta" }).replace(".", ":");
 
-export default function NavigationPanel({ route, progress, loading, error, rerouting, onCancel, onRetry }) {
+export default function NavigationPanel({ route, progress, loading, error, rerouting, onCancel, onRetry, destination }) {
   const [open, setOpen] = useState(false);
+  const [gmapsErr, setGmapsErr] = useState("");
+  const gmapsOk = !!destination && !!buildGmapsMotorUrl(destination.lat, destination.lon);
+  const openGmaps = () => setGmapsErr(openGmapsMotor(destination && destination.lat, destination && destination.lon) ? "" : "Koordinat tujuan tidak valid.");
 
   if (loading && !route) {
     return (
@@ -64,6 +68,20 @@ export default function NavigationPanel({ route, progress, loading, error, rerou
           </button>
           <button type="button" onClick={onCancel} className="h-10 rounded-lg bg-red-600 px-3 text-sm font-semibold active:bg-red-500">Akhiri</button>
         </div>
+      </div>
+
+      <div className="px-4 pb-3">
+        <button
+          type="button"
+          onClick={openGmaps}
+          disabled={!gmapsOk}
+          aria-label="Navigasi Google Maps mode motor, panduan suara turn-by-turn di aplikasi Google Maps"
+          className="flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-sky-400 text-sm font-semibold text-sky-300 active:bg-slate-800 disabled:opacity-50"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 11l18-8-8 18-2-8-8-2z" /></svg>
+          <span>Navigasi Google Maps (Motor)</span>
+        </button>
+        {gmapsErr && <p className="mt-1 text-sm font-medium text-amber-300" role="alert">{gmapsErr}</p>}
       </div>
 
       {open && (

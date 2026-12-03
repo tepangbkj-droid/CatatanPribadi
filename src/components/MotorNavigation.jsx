@@ -106,6 +106,7 @@ export default function MotorNavigation({ position, className = "" }) {
           loading={loading}
           rerouting={rerouting}
           error={error}
+          destination={destination}
           onCancel={cancel}
           onRetry={() => fetchRoute(destination)}
         />
