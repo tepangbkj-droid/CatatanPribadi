@@ -11,7 +11,7 @@ src, out = (sys.argv + [None, None])[1:3]
 src = src or 'all_cctv_atcsindonesia.json'; out = out or 'cctv-data.json'
 data = json.load(open(src, encoding='utf-8'))['data']
 
-def url_of(x): return (x.get('streamingUrl') or x.get('streamUrl') or '').strip()
+def url_of(x): return (x.get('streamingUrlPrimary') or x.get('streamingUrl') or x.get('streamUrl') or '').strip()
 def coords(x):
     la, ln = x.get('lat'), x.get('lng')
     if not isinstance(la, (int, float)) or not isinstance(ln, (int, float)):
