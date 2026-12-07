@@ -43,7 +43,7 @@
 // cache memori isolate (lebih pendek umurnya). Pasang Custom Domain/Route agar cache 15 menit penuh bekerja.
 // =====================================================================================
 import base from "./index.js";
-import { handleTrafficTile, handleTrafficStatus } from "./traffic.js";
+import { handleTrafficTile, handleTrafficStatus, handleCorridorCheck } from "./traffic.js";
 import { handleSnapRoads } from "./snap.js";
 import { handleTelegramWebhook, handleTelegramSetup } from "./telegram.js";
 import { withFirebaseEnv, fcmDiagnose, serviceAccount } from "./fcm.js";
@@ -587,11 +587,12 @@ export default {
       try { return isProxy ? await handleProxy(req, env) : await handlePoints(req, env, ctx); }
       catch (e) { return jsonRes({ ok: false, error: "gagal: " + ((e && e.message) || e) }, 502, env, req); }
     }
+    const isCorridor = path === "/traffic/corridor-check" || path === "/api/traffic/corridor-check";
     const isTile = path.startsWith("/api/traffic-tile/"), isTStatus = path === "/api/traffic-status";
-    if (isTile || isTStatus) {
+    if (isTile || isTStatus || isCorridor) {
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(env, req) });
       if (req.method !== "GET") return jsonRes({ ok: false, error: "method tidak didukung" }, 405, env, req);
-      try { return await (isTile ? handleTrafficTile : handleTrafficStatus)(req, env, ctx, { corsHeaders, jsonRes, sourceForbidden, appCheck }); }
+      try { return await (isTile ? handleTrafficTile : isCorridor ? handleCorridorCheck : handleTrafficStatus)(req, env, ctx, { corsHeaders, jsonRes, sourceForbidden, appCheck }); }
       catch (e) { return jsonRes({ ok: false, error: "gagal: " + ((e && e.message) || e) }, 502, env, req); }
     }
     // --- Diagnostik Telegram: GET /api/health/telegram[?live=1] -> hanya boolean/jumlah (token & chat id TIDAK pernah ditampilkan) ---

@@ -155,11 +155,13 @@
         .then(function (j) {
           if (!j || !j.ok) { var e = new Error((j && j.error) || 'gagal'); e.http = j && j._http; throw e; }
           T.last = j; T.lastPos = { lat: p.lat, lng: p.lng }; T.lastAt = Date.now(); T.failN = 0; T.lastErr = '';
+          if (global.TravelCtx && global.TravelCtx.fresh) global.TravelCtx.fresh.report('traffic', { at: j.at || Date.now(), cached: false, ok: true });   // j.at = waktu Worker mengambil data TomTom
           render();
           if (opts.onStatus) { try { opts.onStatus(j, map); } catch (x) { /* abaikan */ } }
         })
         .catch(function (e) {
           T.failN++; T.lastErr = (e && e.message) || 'jaringan';
+          if (global.TravelCtx && global.TravelCtx.fresh) global.TravelCtx.fresh.report('traffic', { ok: false });
           // 429 = kuota TomTom habis -> jangan menggempur; lainnya backoff 1,2,4,.. mnt (maks 10)
           T.nextOkAt = Date.now() + (e && e.http === 429 ? 600000 : Math.min(600000, 60000 * Math.pow(2, T.failN - 1)));
           render();
@@ -194,5 +196,5 @@
     return api;
   }
 
-  global.TrafficLayer = { attach: attach, get: function (map) { return map && map._trf; }, version: '1.0.0' };
+  global.TrafficLayer = { attach: attach, get: function (map) { return map && map._trf; }, version: '1.1.0' };
 })(window);
