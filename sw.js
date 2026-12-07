@@ -7,9 +7,9 @@
 // Data transaksi tetap diambil langsung dari Firebase saat online.
 //
 // Setiap rilis: naikkan VERSION di sini DAN APP_VERSION di index.html.
-const VERSION = '4.2.11';
+const VERSION = '4.2.12';
 const CACHE_NAME = 'buku-kas-shell-' + VERSION;
-const APP_SHELL = ['./', './index.html', './bmkg-layers.js', './map-pro.js', './traffic-layer.js', './cctv-public.js', './manifest.json', './icon-192.png', './icon-512.png'];
+const APP_SHELL = ['./', './index.html', './bmkg-layers.js', './map-pro.js', './traffic-layer.js', './cctv-public.js', './travel-ctx.js', './travel-journey.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -144,7 +144,8 @@ self.addEventListener('notificationclick', (event) => {
     if (d.kind === 'geofence') {
       const gu = new URL('./', self.registration.scope); gu.searchParams.set('geo', '1');
       if (isFinite(d.lat) && d.lat !== null) gu.searchParams.set('lat', d.lat); if (isFinite(d.lon) && d.lon !== null) gu.searchParams.set('lon', d.lon);
-      if (app) { await app.focus(); app.postMessage({ type: 'geo-open', payload: { lat: d.lat, lon: d.lon } }); return; }
+      if (d.sub) gu.searchParams.set('sub', d.sub); if (d.source) gu.searchParams.set('src', d.source); if (d.ts) gu.searchParams.set('ts', d.ts);
+      if (app) { await app.focus(); app.postMessage({ type: 'geo-open', payload: { lat: d.lat, lon: d.lon, sub: d.sub, source: d.source, ts: d.ts, body: d.body } }); return; }
       return self.clients.openWindow(gu.href);
     }
     // Kunci Parkir Pintar: buka kendaraan (PLOCK_CUTOFF / badan notifikasi) atau peta (PLOCK_MAP). Pemutusan mesin TETAP lewat sidik jari/TOTP di aplikasi.

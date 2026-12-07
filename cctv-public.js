@@ -44,9 +44,41 @@
   var WORKER = '';               // alamat Worker (diisi attach); dipakai untuk /api/proxy/cctv
   var states = new Map();        // map -> state
   var shared = { data: null, at: 0, promise: null };
-  var stat = { cams: null, promise: null };
+  var stat = { cams: null, db: null, promise: null };
   // (dataset statis diunduh sekali)
   var active = null;             // pemutar yang sedang aktif { destroy() }
+
+  /* ---------- health kamera lokal (localStorage, per id kamera) ----------
+   * Stream gagal dibuka FAIL_LIMIT kali berturut-turut (semua kandidat URL habis) -> cooldown 24 jam:
+   * kamera itu tidak direkomendasikan lagi oleh findNearbyLiveCctv. Satu pemutaran sukses menghapus hitungan & cooldown. */
+  var HEALTH_KEY = 'tc_cam_health_v1', COOLDOWN_MS = 24 * 3600e3, FAIL_LIMIT = 2, HEALTH_MAX = 600;
+  var hMem = null;
+  function hLoad() {
+    if (hMem) return hMem;
+    try { hMem = JSON.parse(lsGet(HEALTH_KEY) || '{}') || {}; } catch (e) { hMem = {}; }
+    return hMem;
+  }
+  function hSave() {
+    var o = hLoad(), now = Date.now(), ks = Object.keys(o);
+    ks.forEach(function (k) { var r = o[k]; if (!(r.cd > now) && !(r.f > 0) && now - (r.okAt || 0) > 7 * 86400e3) delete o[k]; });   // buang catatan lama yang sehat
+    ks = Object.keys(o);
+    if (ks.length > HEALTH_MAX) ks.sort(function (a, b) { return Math.max(o[a].okAt || 0, o[a].failAt || 0) - Math.max(o[b].okAt || 0, o[b].failAt || 0); }).slice(0, ks.length - HEALTH_MAX).forEach(function (k) { delete o[k]; });
+    lsSet(HEALTH_KEY, JSON.stringify(o));
+  }
+  function hGet(id) { return id ? (hLoad()[id] || null) : null; }
+  function hFail(id) {
+    if (!id) return;
+    var o = hLoad(), r = o[id] || (o[id] = { f: 0, cd: 0, okAt: 0, failAt: 0 }), now = Date.now();
+    r.f = (r.f || 0) + 1; r.failAt = now;
+    if (r.f >= FAIL_LIMIT) r.cd = now + COOLDOWN_MS;
+    hSave();
+  }
+  function hOk(id) {
+    if (!id) return;
+    var o = hLoad(), r = o[id] || (o[id] = { f: 0, cd: 0, okAt: 0, failAt: 0 });
+    r.f = 0; r.cd = 0; r.okAt = Date.now(); hSave();
+  }
+  function inCooldown(id) { var r = hGet(id); return !!(r && r.cd > Date.now()); }
 
   /* ---------- util ---------- */
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -193,11 +225,11 @@
     var hls = null, idx = 0, dead = false, timer = null, netRetry = 0, mediaRec = 0, native = false, onErr = null;
     function stopTimer() { if (timer) { clearTimeout(timer); timer = null; } }
     function tryPlay() { var p = video.play(); if (p && p.catch) p.catch(function () {}); }
-    function onPlaying() { if (dead) return; stopTimer(); var m = stage.querySelector('.cpv-msg'); if (m) m.remove(); }
+    function onPlaying() { if (dead) return; hOk(cam.id); stopTimer(); var m = stage.querySelector('.cpv-msg'); if (m) m.remove(); }
     function fail(title, hint) { stopTimer(); if (dead) return; destroyEngine(); message(stage, title, hint); onFail(); }
     function next(title, hint) {
       stopTimer(); if (dead) return;
-      if (idx + 1 < urls.length) { idx++; netRetry = 0; mediaRec = 0; start(); } else fail(title, hint);
+      if (idx + 1 < urls.length) { idx++; netRetry = 0; mediaRec = 0; start(); } else { hFail(cam.id); fail(title, hint); }
     }
     function destroyEngine() { if (hls) { try { hls.destroy(); } catch (e) {} hls = null; } if (onErr) { video.removeEventListener('error', onErr); onErr = null; } try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e) {} }
     function start() {
@@ -290,13 +322,13 @@
     img.decoding = 'async';
     var gotFrame = false;
     function setSrc() { img.src = snap ? url + (url.indexOf('?') < 0 ? '?' : '&') + '_t=' + Date.now() : url; }
-    img.addEventListener('load', function () { if (dead) return; gotFrame = true; var m = stage.querySelector('.cpv-msg'); if (m) m.remove(); });
+    img.addEventListener('load', function () { if (dead) return; if (!gotFrame) hOk(cam.id); gotFrame = true; var m = stage.querySelector('.cpv-msg'); if (m) m.remove(); });
     img.addEventListener('error', function () {
       if (dead) return;
       if (!gotFrame && hot && !retried) { retried = true; img.referrerPolicy = 'origin'; setSrc(); return; }   // Worker lama: coba lagi dengan origin
       clearInterval(timer); timer = null;
       if (gotFrame) return;                                        // satu kali gagal saat menyegarkan: tetap tampilkan frame terakhir
-      img.remove(); message(stage, 'Gambar kamera tidak dapat dimuat', 'Kamera offline atau server memblokir pemakaian dari aplikasi ini.');
+      hFail(cam.id); img.remove(); message(stage, 'Gambar kamera tidak dapat dimuat', 'Kamera offline atau server memblokir pemakaian dari aplikasi ini.');
       if (onFail) onFail();
     });
     stage.appendChild(img); message(stage, 'Menghubungkan ke kamera…', '', true); setSrc();
@@ -321,6 +353,7 @@
     box.innerHTML = '';
     box.appendChild(el('div', 'cpv-title', esc(cam.title)));
     box.appendChild(el('div', 'cpv-sub', esc([cam.provider, cam.region].filter(Boolean).join(' • ')) + (cam.approx ? ' • lokasi perkiraan' : '')));
+    if (global.TravelCtx && global.TravelCtx.fresh && global.TravelCtx.fresh.camBadge) { var fb = el('div', 'cpv-sub'); fb.innerHTML = global.TravelCtx.fresh.camBadge(cam); box.appendChild(fb); }
     var disposers = [], cleaned = false, stage = null, stopT = null, idle = null, starter = null, rowHolder = null;
     var type = cam.sourceType;
 
@@ -343,10 +376,10 @@
       message(stage, 'Memeriksa kamera…', '', true);
       resolveCam(cam).then(function (r) {
         if (cleaned || stage !== my) return;                        // sudah ditutup/dihentikan selagi memeriksa
-        if (!r.ok) { message(stage, 'Kamera tidak dapat dibuka', r.reason); return; }
+        if (!r.ok) { if (!r.net) hFail(cam.id); message(stage, 'Kamera tidak dapat dibuka', r.reason); return; }
         var m = stage.querySelector('.cpv-msg'); if (m) m.remove();
         if (r.kind === 'image') disposers.push(mountImage(cam, stage, null));
-        else disposers.push(mountHls({ title: cam.title, streamUrls: [cam.streamUrl] }, stage, onHlsFail));
+        else disposers.push(mountHls({ id: cam.id, title: cam.title, streamUrls: [cam.streamUrl] }, stage, onHlsFail));
       });
     }
 
@@ -413,28 +446,30 @@
   }
 
   /* ---------- dataset statis (cctv-data.json) ---------- */
+  var TYPE = { h: 'hls', y: 'iframe', e: 'iframe', i: 'image', v: 'video', a: 'auto', p: 'portal' };
+  function expandOne(d, i) {
+    var S = d.S, k = d.k.charAt(i), f = d.f[i], u = d.u[i] || '', type = TYPE[k] || 'portal';
+    var rel = ''; if (u && u.charAt(0) === '/') { rel = u; u = proxify(u); }   // relatif: Worker yang memetakan upstream-nya
+    var pu = d.pu[i] >= 0 ? S[d.pu[i]] : null, reg = [d.ci[i] >= 0 ? S[d.ci[i]] : '', d.pr[i] >= 0 ? S[d.pr[i]] : ''].filter(Boolean);
+    if (reg.length === 2 && reg[0] === reg[1]) reg.pop();
+    var st = d.s.charAt(i);
+    return {
+      relPath: rel, id: 's:' + d.i[i], title: d.t[i], lat: d.la[i], lng: d.ln[i], sourceType: type,
+      streamUrl: u, streamUrls: type === 'hls' ? [u] : [], embedUrl: type === 'iframe' ? u : null,
+      portalUrl: https(pu), provider: d.so[i] >= 0 ? S[d.so[i]] : '', region: reg.join(', '),
+      approx: !!(f & 1), needsHeaders: !!(f & 2), status: st === '1' ? 'offline' : st === '0' ? 'live' : '', note: d.n[i] >= 0 ? S[d.n[i]] : ''
+    };
+  }
   function expandStatic(d) {
-    var S = d.S, n = d.count, out = new Array(n), TYPE = { h: 'hls', y: 'iframe', e: 'iframe', i: 'image', v: 'video', a: 'auto', p: 'portal' };
-    for (var i = 0; i < n; i++) {
-      var k = d.k.charAt(i), f = d.f[i], u = d.u[i] || '', type = TYPE[k] || 'portal';
-      var rel = ''; if (u && u.charAt(0) === '/') { rel = u; u = proxify(u); }   // relatif: Worker yang memetakan upstream-nya
-      var pu = d.pu[i] >= 0 ? S[d.pu[i]] : null, reg = [d.ci[i] >= 0 ? S[d.ci[i]] : '', d.pr[i] >= 0 ? S[d.pr[i]] : ''].filter(Boolean);
-      if (reg.length === 2 && reg[0] === reg[1]) reg.pop();
-      var st = d.s.charAt(i);
-      out[i] = {
-        relPath: rel, id: 's:' + d.i[i], title: d.t[i], lat: d.la[i], lng: d.ln[i], sourceType: type,
-        streamUrl: u, streamUrls: type === 'hls' ? [u] : [], embedUrl: type === 'iframe' ? u : null,
-        portalUrl: https(pu), provider: d.so[i] >= 0 ? S[d.so[i]] : '', region: reg.join(', '),
-        approx: !!(f & 1), needsHeaders: !!(f & 2), status: st === '1' ? 'offline' : st === '0' ? 'live' : '', note: d.n[i] >= 0 ? S[d.n[i]] : ''
-      };
-    }
+    var n = d.count, out = new Array(n);
+    for (var i = 0; i < n; i++) out[i] = expandOne(d, i);
     return out;
   }
   function fetchStatic(url) {
     if (stat.cams) return Promise.resolve(stat.cams);
     if (stat.promise) return stat.promise;
     stat.promise = fetch(url).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function (d) { stat.cams = expandStatic(d); stat.promise = null; return stat.cams; })
+      .then(function (d) { stat.db = d; stat.cams = expandStatic(d); stat.promise = null; return stat.cams; })
       .catch(function (e) { stat.promise = null; throw e; });
     return stat.promise;
   }
@@ -511,6 +546,7 @@
       ((wj && wj.cameras) || []).forEach(function (c) { cams.push(c); [c.streamUrl, c.playerUrl].forEach(function (u) { if (u) seen.add(u); }); });
       (sc || []).forEach(function (c) { if (!(c.streamUrl && seen.has(c.streamUrl))) cams.push(c); });
       if (!cams.length) { say(st, 'CCTV gagal dimuat: ' + ((r[1].err || r[0].err || {}).message || 'data kosong'), true); return; }
+      if (global.TravelCtx && global.TravelCtx.fresh) global.TravelCtx.fresh.report('cctv', { at: Date.now(), cached: !!r[0].err, ok: true });   // r[0].err = Worker tak terjangkau: hanya dataset statis
       st.cams = cams; st.markers.forEach(function (m) { st.group.removeLayer(m); }); st.markers.clear();
       draw(st);
       var live = 0; cams.forEach(function (c) { if (c.status !== 'offline') live++; });
@@ -656,7 +692,60 @@
     });
   }
 
+
+  /* ---------- CCTV hidup terdekat dari dataset kolumnar (cctv-data.json) ----------
+   * findNearbyLiveCctv(db, lat, lon, { maxRadiusM = 350, limit = 2, bearingDeg = null })
+   *   db = objek kolumnar { count, i, t, la, ln, u, k, f, s, ... } (lihat CctvPublic.getDb()).
+   * Dibuang: koordinat perkiraan ((f[idx] & 1) !== 0), offline (s[idx] === 1), tautan portal (k[idx] === 'p'), dan kamera cooldown 24 jam.
+   * Bounding box dulu, baru Haversine. Urutan: s === 0 (terverifikasi live) dulu, lalu jarak terdekat.
+   * bearingDeg diisi (mode bergerak): kamera di depan arah laju (bearing +/-45 deg, 500-2000 m) diutamakan; kamera dalam maxRadiusM tetap jadi cadangan. */
+  function haversineM(aLat, aLng, bLat, bLng) {
+    var r = Math.PI / 180, dLa = (bLat - aLat) * r, dLn = (bLng - aLng) * r;
+    var h = Math.sin(dLa / 2) * Math.sin(dLa / 2) + Math.cos(aLat * r) * Math.cos(bLat * r) * Math.sin(dLn / 2) * Math.sin(dLn / 2);
+    return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  function bearingTo(aLat, aLng, bLat, bLng) {
+    var r = Math.PI / 180, y = Math.sin((bLng - aLng) * r) * Math.cos(bLat * r);
+    var x = Math.cos(aLat * r) * Math.sin(bLat * r) - Math.sin(aLat * r) * Math.cos(bLat * r) * Math.cos((bLng - aLng) * r);
+    return (Math.atan2(y, x) / r + 360) % 360;
+  }
+  function angDiff(a, b) { var d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; }
+  function findNearbyLiveCctv(db, lat, lon, o) {
+    o = o || {};
+    var maxR = o.maxRadiusM == null ? 350 : +o.maxRadiusM, limit = o.limit == null ? 2 : +o.limit;
+    var brg = o.bearingDeg == null || o.bearingDeg === '' ? null : +o.bearingDeg;
+    var moving = brg != null && isFinite(brg);
+    lat = +lat; lon = +lon;
+    if (!db || !db.la || !db.ln || !isFinite(lat) || !isFinite(lon) || !(limit > 0)) return [];
+    var scanR = moving ? Math.max(maxR, 2000) : maxR;
+    var dLa = scanR / 111320, dLn = scanR / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+    var n = db.count || db.la.length, out = [];
+    for (var idx = 0; idx < n; idx++) {
+      var la = db.la[idx], ln = db.ln[idx];
+      if (la < lat - dLa || la > lat + dLa || ln < lon - dLn || ln > lon + dLn) continue;       // bounding box
+      if ((db.f[idx] & 1) !== 0) continue;                                                        // koordinat perkiraan
+      if (String(db.s[idx]) === '1') continue;                                                    // offline
+      if (db.k[idx] === 'p') continue;                                                            // hanya tautan portal
+      var id = 's:' + db.i[idx];
+      if (inCooldown(id)) continue;                                                               // gagal 2x berturut-turut: cooldown 24 jam
+      var d = haversineM(lat, lon, la, ln), ahead = false, b = null;
+      if (moving) {
+        b = bearingTo(lat, lon, la, ln);
+        ahead = d >= 500 && d <= 2000 && angDiff(b, brg) <= 45;
+        if (!ahead && d > maxR) continue;
+      } else if (d > maxR) continue;
+      out.push({ idx: idx, id: id, title: db.t[idx], lat: la, lng: ln, dist: d, bearing: b, ahead: ahead, verified: String(db.s[idx]) === '0', cam: stat.cams && stat.cams[idx] ? stat.cams[idx] : expandOne(db, idx) });
+    }
+    out.sort(function (a, c) {
+      return (c.ahead ? 1 : 0) - (a.ahead ? 1 : 0) || (c.verified ? 1 : 0) - (a.verified ? 1 : 0) || a.dist - c.dist;
+    });
+    return out.slice(0, limit);
+  }
+  function getDb() { return fetchStatic(STATIC_URL).then(function () { return stat.db; }); }
+
   global.CctvPublic = {
+    findNearbyLiveCctv: findNearbyLiveCctv, getDb: getDb, bearingTo: bearingTo, haversineM: haversineM,
+    health: { get: hGet, isCooldown: inCooldown, ok: hOk, fail: hFail, cooldownMs: COOLDOWN_MS, failLimit: FAIL_LIMIT },
     nearby: nearby, alongRoute: alongRoute, routePreview: routePreview, isAtcsActive: isAtcsActive, distM: distM,
     setWorker: function (u) { WORKER = String(u || '').replace(/\/+$/, ''); },     // pemakaian tanpa peta (layar SOS): alamat Worker untuk proxy stream
     mount: function (cam, box) { injectCss(); return mount(cam, box); },     // pemutar langsung di dalam elemen mana pun (satu pemutar aktif sekaligus)

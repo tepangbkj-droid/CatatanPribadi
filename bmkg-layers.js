@@ -176,6 +176,52 @@
     var S = { focus: lsGet('bmk_focus', 'vehicle'), timers: {}, weather: null, wErr: '', wLast: null, wAt: 0, expand: false, open: false, menu: false, rel: [], quakes: [], alerts: [], err: {}, busy: {} };
     var quakeGroup = L.layerGroup(), alertGroup = L.layerGroup();
 
+    /* ---- snapshot SEBELUMNYA (1 saja) di memori + Cache API: geser untuk membandingkan sebelumnya vs sekarang ----
+     * Snapshot baru menggeser snapshot lama menjadi "sebelumnya" hanya bila jaraknya >= SNAP_GAP, supaya pembanding bermakna. */
+    var SNAP_CACHE = 'bmkg-snap-v1', SNAP_KEY = '/__bmkg_snap__', SNAP_GAP = 10 * 60e3;
+    var snaps = { prev: null, cur: null }, view = 'cur', dragging = false;   // dragging: saat slider digeser, panel tidak dirender ulang (elemen slider harus tetap hidup)
+    function hhmm(ms) { try { return new Date(ms).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' }).replace('.', ':') + ' WIB'; } catch (e) { return ''; } }
+    function snapSave() {
+      try {
+        if (!global.caches) return;
+        var body = JSON.stringify({ prev: snaps.prev, cur: snaps.cur });
+        global.caches.open(SNAP_CACHE).then(function (c) { return c.put(SNAP_KEY, new Response(body, { headers: { 'content-type': 'application/json' } })); }).catch(function () {});
+      } catch (e) { /* abaikan */ }
+    }
+    function snapLoad() {
+      try {
+        if (!global.caches) return;
+        global.caches.open(SNAP_CACHE).then(function (c) { return c.match(SNAP_KEY); }).then(function (r) { return r ? r.json() : null; }).then(function (j) {
+          if (!j || snaps.cur) return;                       // data segar yang sudah masuk lebih dulu menang
+          snaps.prev = j.prev || null; snaps.cur = j.cur || null;
+          if (S.open) drawPanel();
+        }).catch(function () {});
+      } catch (e) { /* abaikan */ }
+    }
+    function snapPush() {
+      if (!S.weather && !S.alerts.length) return;
+      var now = Date.now(), r = null; try { r = refPos(); } catch (e) { /* abaikan */ }
+      var n = { at: now, weather: S.weather || null, alerts: S.alerts.slice(0, 40), pos: r ? { lat: r.lat, lon: r.lon } : null };
+      if (snaps.cur && now - snaps.cur.at >= SNAP_GAP) snaps.prev = snaps.cur;
+      else if (snaps.cur && snaps.cur.weather && !n.weather) n.weather = snaps.cur.weather;   // pembaruan peringatan saja: pertahankan cuaca terakhir
+      snaps.cur = n; snapSave();
+    }
+    function setView(v) {
+      view = v === 'prev' && snaps.prev ? 'prev' : 'cur';
+      evalAlerts(); if (S.open) drawPanel();
+    }
+    function cmpHtml() {
+      if (!snaps.prev || !snaps.cur) return '<div class="sec cmp"><div class="p">Perbandingan sebelumnya vs sekarang aktif setelah ada dua pembaruan data berjarak minimal 10 menit.</div></div>';
+      var p = snaps.prev, c = snaps.cur, pw = p.weather && p.weather.current || {}, cw = c.weather && c.weather.current || {};
+      function t(w) { return (w.temp != null ? Math.round(w.temp) + '°C' : '–') + ', ' + esc(w.desc || '–'); }
+      return '<div class="sec cmp"><b>Bandingkan kondisi</b>' +
+        '<input type="range" min="0" max="100" step="1" value="' + (view === 'prev' ? 0 : 100) + '" data-w="cmp" style="width:100%;min-height:44px" aria-label="Geser dari kondisi sebelumnya ke sekarang">' +
+        '<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px"><span>' + (view === 'prev' ? '<b>' : '') + 'Sebelumnya · ' + hhmm(p.at) + ' (' + ago(p.at) + ')' + (view === 'prev' ? '</b>' : '') + '</span><span>' + (view === 'cur' ? '<b>' : '') + 'Sekarang · ' + hhmm(c.at) + (view === 'cur' ? '</b>' : '') + '</span></div>' +
+        '<div class="p">Cuaca: ' + t(pw) + ' → ' + t(cw) + '<br>Peringatan dini: ' + (p.alerts ? p.alerts.length : 0) + ' → ' + (c.alerts ? c.alerts.length : 0) + '</div>' +
+        (view === 'prev' ? '<div class="stale">Menampilkan data SEBELUMNYA (' + hhmm(p.at) + '), bukan kondisi saat ini. Peta menampilkan area peringatan putus-putus.</div>' : '') + '</div>';
+    }
+    function freshRep(ok, cached) { try { if (global.TravelCtx && global.TravelCtx.fresh) global.TravelCtx.fresh.report('bmkg', ok ? { at: Date.now(), cached: !!cached, ok: true } : { ok: false }); } catch (e) { /* abaikan */ } }
+
     /* kontrol ringkas: [☁️ 27°C ▾] [🗂] — detail cuaca & info wilayah hanya muncul saat diketuk */
     var pos = opts.position || 'topright';
     var Ctl = L.Control.extend({
@@ -260,8 +306,8 @@
       drawPill();
       wBox.style.display = (S.open && st.weather) ? '' : 'none';
       if (!S.open || !st.weather) return;
-      var w = S.weather, h = '';
-      // peringatan dini di sekitar (tampil di sini, bukan menutupi layar)
+      var w = (view === 'prev' && snaps.prev) ? snaps.prev.weather : S.weather, h = '';
+      if (view !== 'prev') // peringatan dini di sekitar (tampil di sini, bukan menutupi layar)
       if (st.nowcast) S.rel.filter(function (x) { return !dismissed[x.a.id]; }).slice(0, 2).forEach(function (x) {
         var a = x.a, names = []; a.areas.forEach(function (ar) { if (ar.name && names.indexOf(ar.name) < 0) names.push(ar.name); });
         h += '<div class="al s' + sevRank(a) + '"><b>⚠️ ' + esc(sevLabel(a)) + ': ' + esc(a.event || a.headline || 'Cuaca ekstrem') + '</b>' + esc(names.slice(0, 3).join(', ')) +
@@ -289,6 +335,7 @@
       }
       // info tambahan dari aplikasi (CCTV, lampu lalu lintas, dll. di area yang dilihat)
       if (typeof opts.areaInfo === 'function') { var extra = ''; try { extra = opts.areaInfo(map, S.weather) || ''; } catch (e) {} if (extra) h += '<div class="sec">' + extra + '</div>'; }
+      h += cmpHtml();
       h += '<div class="sec" style="padding-top:2px"><button data-w="retry">🔄 Segarkan</button>' + (vehPos() ? '<button data-w="focus">' + (S.focus === 'vehicle' ? '🚗 Acuan: kendaraan' : '🎯 Acuan: pusat peta') + '</button>' : '') +
         (lsGet(KEY_ADM4, '') ? '<button data-w="auto">Lokasi otomatis</button>' : '') +
         '<div class="p">Sumber Data: BMKG' + (S.wAt ? ' · diperbarui ' + ago(S.wAt) : '') + '</div></div>';
@@ -305,8 +352,9 @@
         var j = await api(base, 'type=weather&lat=' + r.lat.toFixed(4) + '&lon=' + r.lon.toFixed(4) + (manual ? '&adm4=' + encodeURIComponent(manual) : ''));       // adm4 manual = petunjuk; server tetap punya cadangan bertingkat dari koordinat
         S.weather = j; S.wErr = ''; S.err.weather = ''; S.wAt = Date.now(); S.wLast = { lat: r.lat, lon: r.lon };
         if (j.stale) S.err.weather = 'data lama';
+        snapPush(); freshRep(true, j.stale);
       } catch (e) {
-        S.err.weather = e.message; S.wErr = e.message; if (e.code === 'adm4_unresolved') S.needManual = true;
+        freshRep(false); S.err.weather = e.message; S.wErr = e.message; if (e.code === 'adm4_unresolved') S.needManual = true;
         if (!S.weather) S.wLast = null;
       } finally { S.busy.weather = false; sync(); }
     }
@@ -344,6 +392,16 @@
     /* ---- peringatan dini ---- */
     function evalAlerts() {
       alertGroup.clearLayers();
+      if (view === 'prev' && snaps.prev) {                 // mode bandingkan: gambar area peringatan SEBELUMNYA (putus-putus), jangan ubah banner/relevansi saat ini
+        var pst = { color: '#64748b', weight: 2, dashArray: '6 6', fillOpacity: 0.08 }, ptip = '<b>Data sebelumnya · ' + hhmm(snaps.prev.at) + '</b><br><small>Sumber Data: BMKG</small>';
+        (snaps.prev.alerts || []).forEach(function (a) {
+          (a.areas || []).forEach(function (ar) {
+            (ar.polygons || []).forEach(function (p) { L.polygon(p, pst).bindPopup(ptip).addTo(alertGroup); });
+            (ar.circles || []).forEach(function (c) { L.circle([c.lat, c.lon], Object.assign({ radius: c.radiusKm * 1000 }, pst)).bindPopup(ptip).addTo(alertGroup); });
+          });
+        });
+        drawPill(); if (S.open && !dragging) drawPanel(); return;
+      }
       var r = refPos(), b = map.getBounds(), rel = [];
       S.alerts.forEach(function (a) {
         var d = alertDistance(a, r.lat, r.lon), near = r.vehicle && d <= NEAR_KM, inView = alertInBounds(a, b);
@@ -359,11 +417,11 @@
       rel.sort(function (x, y) { return sevRank(y.a) - sevRank(x.a) || (x.km || 0) - (y.km || 0); });
       S.rel = rel;
       if (st.nowcast) renderBanner(rel);
-      drawPill(); if (S.open) drawPanel();
+      drawPill(); if (S.open && !dragging) drawPanel();
     }
     async function loadAlerts() {
       if (!st.nowcast || S.busy.nowcast) return; S.busy.nowcast = true;
-      try { var j = await api(base, 'type=nowcast'); S.alerts = j.alerts || []; S.err.nowcast = j.stale ? 'data lama' : ''; evalAlerts(); }
+      try { var j = await api(base, 'type=nowcast'); S.alerts = j.alerts || []; S.err.nowcast = j.stale ? 'data lama' : ''; snapPush(); freshRep(true, j.stale); evalAlerts(); }
       catch (e) { S.err.nowcast = e.message; } finally { S.busy.nowcast = false; sync(); }
     }
 
@@ -382,6 +440,16 @@
     var mv; var onMove = function () { clearTimeout(mv); mv = setTimeout(function () { if (!document.hidden && st.nowcast) evalAlerts(); if (st.weather && !refPos().vehicle) loadWeather(false); if (S.open) drawPanel(); }, 1200); };
     map.on('moveend', onMove);
 
+    wBox.addEventListener('input', function (e) {        // geser: peta langsung berganti; panel dirender setelah slider dilepas
+      var t = e.target; if (!t || !t.getAttribute || t.getAttribute('data-w') !== 'cmp') return;
+      dragging = true; var v = (+t.value < 50 && snaps.prev) ? 'prev' : 'cur';
+      if (v !== view) { view = v; evalAlerts(); }
+    });
+    wBox.addEventListener('change', function (e) {
+      var t = e.target; if (!t || !t.getAttribute || t.getAttribute('data-w') !== 'cmp') return;
+      dragging = false; setView(+t.value < 50 ? 'prev' : 'cur');
+    });
+    snapLoad();
     var wxCache = {};
     var api_ = {
       // cuaca di titik mana pun (untuk rute): hasil di-cache 20 menit per ±1 km
