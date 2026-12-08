@@ -368,6 +368,14 @@
     openExitSheet({ subject: subject, who: ev.who, placeName: ev.placeName, lat: lat, lon: lon, at: at });
     return true;
   }
+  // batas harian LOKAL panggilan TomTom dari alert keluar geofence (cek koridor manual tidak dibatasi): melindungi kuota gratis
+  var TT_LIMIT = 120;
+  function ttBudgetOk() {
+    var k = 'tc_tt_day_v1', d = new Date().toISOString().slice(0, 10), o = jget(k, null);
+    if (!o || o.d !== d) o = { d: d, n: 0 };
+    if (o.n >= TT_LIMIT) return false;
+    o.n++; jset(k, o); return true;
+  }
   function openExitSheet(o) {
     var who = o.subject === 'vehicle' ? VEHICLE_NAME : (o.who || 'Anggota keluarga'), res = { cams: null };
     var ctl = sheetOpen({ title: 'Keluar area' + (o.placeName ? ' ' + o.placeName : ''), html: '', onAction: function (a, b) { if (a === 'cctv') playCctv(ctl, res.cams, +b.getAttribute('data-i')); } });
@@ -376,7 +384,7 @@
         '<div class="tc-card"><div class="tc-h3" style="margin-top:0">Lalu lintas di sekitar titik keluar</div>' + trafHtml + '</div>';
     }
     ctl.set(head('<div class="tc-soft">Memeriksa…</div>') + '<div class="tc-soft">Mencari CCTV terdekat…</div>');
-    var tp = corridorFetch([{ lat: o.lat, lon: o.lon }]).then(function (j) {
+    var tp = (ttBudgetOk() ? corridorFetch([{ lat: o.lat, lon: o.lon }]) : Promise.reject(new Error('Batas harian lokal ' + TT_LIMIT + ' pengecekan trafik tercapai'))).then(function (j) {
       return '<div class="tc-row sp">' + statusHtml(j.status, j.ratio) + badgeHtml('traffic') + '</div><div class="tc-soft">' + j.currentSpeed + ' km/j dari ' + j.freeFlowSpeed + ' km/j</div>';
     }, function (e) { return '<div class="tc-row sp"><span class="tc-tag">' + ic('off') + 'Tidak tersedia</span>' + badgeHtml('traffic') + '</div><div class="tc-soft">' + esc(e.message || 'gagal') + '</div>'; });
     var traf = '';
