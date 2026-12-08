@@ -32,6 +32,10 @@ TIMEZONE = "7"
 FIREBASE_PROJECT_ID = "catatanpribadi-e0aca"
 # Nama unit GPS tracker di teks notifikasi geofence ("Motor ... KELUAR dari area ...").
 TRACKER_NAME = "Motor"
+# ---- Pemantau dekat CCTV -> Telegram (cctv-near.js; data kamera: cctv-geo.json dari tools/build-cctv-geo.mjs) ----
+# CCTV_NEAR_ENABLED = "0"       # matikan fitur
+# CCTV_NEAR_RADIUS_M = "200"    # 80-500 m
+# APP_URL = "https://tepangbkj-droid.github.io/CatatanPribadi/"   # tujuan tombol "Cek CCTV Live"
 # ---- GS10G (portal IOPGPS) ----
 IOPGPS_BASE_URL = "https://www.iopgps.com"
 # IOPGPS_IMEI adalah SECRET (GitHub: GPS_IOPGPS_IMEI) - jangan ditulis di sini, repo ini terlihat publik.

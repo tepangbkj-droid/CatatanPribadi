@@ -1,3 +1,4 @@
+import { sendClipVideo } from "./tg-video.js";
 // =====================================================================================
 // Layer CCTV publik untuk peta: GET /api/cctv
 //
@@ -767,7 +768,8 @@ export async function getCaptureMode(env) {
   } catch (e) { /* tabel belum ada: pakai default */ }
   return CAP_DEFAULT_MODE;
 }
-export async function setCaptureMode(env, mode) {
+export async function setCaptureMode(env, a, b) {
+  const mode = b !== undefined ? b : a;            // iopgps.js memanggil (env, who, mode); pemanggil lain (env, mode)
   if (!CAPTURE_MODES.includes(mode)) throw capErr(400, "bad_mode", "mode harus off, parking_or_sos, atau always_moving");
   await env.DB.prepare("INSERT INTO kv(k,v,updated_at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at").bind(CAP_KV_MODE, JSON.stringify(mode), Date.now()).run();
   return mode;
@@ -802,17 +804,11 @@ export async function pruneCctvCaptures(env) {
 
 // ---------- Telegram ----------
 async function sendClipTelegram(env, bytes, filename, caption) {
-  const token = env.TELEGRAM_BOT_TOKEN || env.TG_BOT_TOKEN, chat = env.TELEGRAM_CHAT_ID || env.TG_CHAT_ID;
-  if (!token || !chat) return false;
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 9000);
-  try {
-    const fd = new FormData();
-    fd.append("chat_id", String(chat)); fd.append("caption", caption.slice(0, 1000));
-    fd.append("document", new Blob([bytes], { type: "video/mp2t" }), filename);
-    const r = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, { method: "POST", body: fd, signal: ctl.signal });
-    if (!r.ok) console.error("cctv capture telegram HTTP", r.status);
-    return r.ok;
-  } catch (e) { console.error("cctv capture telegram", e && e.name); return false; } finally { clearTimeout(timer); }
+  const token = env.TELEGRAM_BOT_TOKEN || env.TG_BOT_TOKEN, raw = String(env.TELEGRAM_CHAT_ID || env.TG_CHAT_ID || "");
+  const ids = raw.split(/[,\s;]+/).filter(Boolean);
+  if (!token || !ids.length) return false;
+  const r = await sendClipVideo({ token, ids }, bytes, String(filename).replace(/\.ts$/i, ""), caption);       // MP4 (diputar langsung); .ts bila konversi gagal
+  return r.ok;
 }
 const wib = (ms) => new Date(ms + 7 * 3600000).toISOString().replace("T", " ").slice(0, 16) + " WIB";
 function liveLink(env, camId) {
@@ -877,5 +873,56 @@ export async function geofenceCaptureTick(env, st, deps = {}) {
   } catch (e) {
     console.error("cctv capture", e && e.name, e && e.message);
     return { skipped: "error" };
+  }
+}
+
+// ---------- adapter API v4.2.10 (dipakai iopgps.js: captureTick / pruneCaptures / getCaptureStatus) ----------
+// iopgps.js mengimpor nama-nama ini; tanpa adapter, Worker gagal di-link saat deploy ("does not provide an export named ...").
+export function captureTick(env, st, deps = {}) {
+  return geofenceCaptureTick(env, st, {
+    gate: async () => {
+      const lock = deps.lock ? await Promise.resolve(deps.lock()).catch(() => null) : null;
+      const sos = deps.sosActive ? await Promise.resolve(deps.sosActive()).catch(() => false) : false;
+      return { parkingLockActive: !!(lock && (lock.on || lock.active)), sosActive: !!sos };
+    },
+    telegram: deps.tg && deps.tg.text ? (e, text) => deps.tg.text(e, text) : undefined,
+  });
+}
+export const pruneCaptures = (env) => pruneCctvCaptures(env);
+export async function getCaptureStatus(env, full) {
+  const mode = await getCaptureMode(env);
+  return { mode, modeLabel: MODE_LABEL[mode] || "Nonaktif", radiusM: CAP_RADIUS_M, cooldownMin: CAP_COOLDOWN_MS / 60000, ...(full ? { recent: await listCaptures(env, 5) } : {}) };
+}
+
+// ---------- klip untuk pemantau "dekat CCTV" (cctv-near.js) ----------
+// Menangkap klip pendek (<= 2 segmen .ts, <= 3 MB) dari kamera HLS KATALOG server yang berada <= 80 m dari koordinat kamera terdekat,
+// menyimpannya sementara di R2 (cctv-near/), dan dikirim ke Telegram setelah subjek menjauh. Kamera di luar katalog server (hanya live) -> null.
+export async function proximityClip(env, camLat, camLng, now) {
+  try {
+    if (!env.AUDIO) return null;
+    const hit = nearestCamera(captureCameras(env), camLat, camLng, 80);
+    if (!hit) return null;
+    const clip = await captureClip(env, hit.cam, now + CAP_TOTAL_BUDGET_MS);
+    if (!clip.bytes || !clip.bytes.length) return null;
+    const key = `cctv-near/${new Date(now).toISOString().slice(0, 10)}/${slug(hit.cam.id) || "cam"}-${now}.ts`;
+    await env.AUDIO.put(key, clip.bytes, { httpMetadata: { contentType: "video/mp2t" }, customMetadata: { camera: String(hit.cam.id).slice(0, 80) } });
+    return { key, title: String(hit.cam.title || "").slice(0, 80), bytes: clip.bytes.length, at: now };
+  } catch (e) { console.error("proximityClip", e && e.message); return null; }
+}
+export async function readStoredClip(env, key) {
+  if (!env.AUDIO || !/^cctv-near\//.test(String(key))) return null;
+  const o = await env.AUDIO.get(key); if (!o) return null;
+  return new Uint8Array(await o.arrayBuffer());
+}
+export async function deleteStoredClip(env, key) { try { if (env.AUDIO && /^cctv-near\//.test(String(key))) await env.AUDIO.delete(key); } catch (e) { /* abaikan */ } }
+/** Hapus klip cctv-near/ yang lebih dari 1 hari (tidak terkirim / sisa). */
+export async function pruneNearClips(env) {
+  if (!env.AUDIO) return;
+  const cut = Date.now() - 86400000; let cursor;
+  for (let i = 0; i < 3; i++) {
+    const l = await env.AUDIO.list({ prefix: "cctv-near/", limit: 200, cursor });
+    const old = (l.objects || []).filter((o) => o.uploaded && new Date(o.uploaded).getTime() < cut).map((o) => o.key);
+    if (old.length) await env.AUDIO.delete(old);
+    if (!l.truncated) break; cursor = l.cursor;
   }
 }

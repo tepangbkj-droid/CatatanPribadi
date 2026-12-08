@@ -5,6 +5,7 @@
 // v4.2.5: evaluateGeofences() = mesin geofence REAL-TIME di server (anggota keluarga via /api/family/location, motor via Cron IOPGPS).
 //         State inside/outside + waktu alert terakhir per (fid, entity_id, geofence_id) disimpan di D1 (tabel geofence_state) -> anti-spam.
 // =====================================================================================
+import { smoothFix, HARD_REJECT } from "./gpsfix.js";
 import { guarded, reply, HttpError, FID_RE, UID_RE, cleanText, validLat, validLng, isNum, haversineM, audit, securityAudit } from "./security.js";
 import { fcmReady, broadcast, sendToMember } from "./fcm.js";
 import { pushAll, pushExceptEmail } from "./index.js";   // Web Push VAPID (impor sirkular aman: hanya dipakai saat fungsi dipanggil)
@@ -266,6 +267,11 @@ export async function evaluateGeofences(env, ent) {
     if (!env.DB || !FID_RE.test(String(ent.fid || "")) || !validLat(ent.lat) || !validLng(ent.lng) || (!ent.lat && !ent.lng)) return res;
     const acc = Math.max(0, Math.min(5000, Number(ent.acc) || 0)), now = Date.now(), at = Number(ent.at) > 0 ? Number(ent.at) : now;
     if (acc > GEO_MAX_ACC_M) return res;
+    {                                                         // saring lompatan / fix buruk; titik parkir dikunci (gpsfix.js) supaya tidak ada alarm keluar palsu
+      const sm = smoothFix(String(ent.entityId), { lat: ent.lat, lng: ent.lng, acc, ts: at, speedKmh: ent.speedKmh });
+      if (sm && HARD_REJECT.includes(sm.rejected)) return res;
+      if (sm) ent = { ...ent, lat: sm.lat, lng: sm.lng };
+    }
     await ensureGeoSchema(env);
     const places = await activePlaces(env, ent.fid);
     if (!places.length) return res;

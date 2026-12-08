@@ -4,7 +4,7 @@
  *
  *   TrafficLayer.attach(map, {
  *     workerUrl,                 // https://gps-worker.xxx.workers.dev  (WAJIB)
- *     position: 'topright',      // pojok tombol 🚦 (bertumpuk di bawah kontrol lain di pojok yang sama)
+ *     position: 'topright',      // pojok tombol lampu lalu lintas (bertumpuk di bawah kontrol lain di pojok yang sama)
  *     getPosition: () => ({ lat, lon|lng, speed? }) | null,   // posisi GPS kendaraan; tanpa ini hanya overlay
  *     statusEl: element,         // (opsional) tulis chip status ke elemen ini, bukan ke peta
  *     defaultOn: true,           // keadaan awal bila belum pernah di-toggle
@@ -42,11 +42,13 @@
     '.trf-chip.trf-macet{background:#fee2e2;color:#991b1b}' +
     '.trf-chip.trf-ditutup{background:#1f2937;color:#fff}' +
     '.trf-chip.trf-stale{opacity:.6}' +
-    '@media (prefers-color-scheme:dark){' +
-    '.trf-ctl .leaflet-bar a.trf-btn{background:#1f2937;color:#f3f4f6}' +
-    '.trf-chip.trf-lancar{background:#14532d;color:#bbf7d0}' +
-    '.trf-chip.trf-padat{background:#78350f;color:#fde68a}' +
-    '.trf-chip.trf-macet{background:#7f1d1d;color:#fecaca}}';
+    // tema MANUAL (html[data-theme="dark"]), bukan prefers-color-scheme, supaya mengikuti pilihan di aplikasi
+    'html[data-theme="dark"] .trf-ctl .leaflet-bar a.trf-btn,html[data-theme="dark"] .trf-chip{background:#1f2937;color:#f3f4f6}' +
+    'html[data-theme="dark"] .trf-chip.trf-lancar{background:#14532d;color:#bbf7d0}' +
+    'html[data-theme="dark"] .trf-chip.trf-padat{background:#78350f;color:#fde68a}' +
+    'html[data-theme="dark"] .trf-chip.trf-macet{background:#7f1d1d;color:#fecaca}' +
+    'html[data-theme="dark"] .trf-chip.trf-ditutup{background:#0b1220;color:#fff}' +
+    '.trf-btn svg{width:20px;height:20px}';
 
   function injectCss() {
     if (document.getElementById('trf-css')) return;
@@ -86,12 +88,12 @@
     var on = saved === null ? opts.defaultOn !== false : saved === '1';
     var T = { last: null, lastPos: null, lastAt: 0, busy: false, nextOkAt: 0, failN: 0, lastErr: '' };
 
-    /* ---------- kontrol: tombol 🚦 + chip status ---------- */
+    /* ---------- kontrol: tombol lampu lalu lintas + chip status ---------- */
     var Ctl = L.Control.extend({
       options: { position: pos },
       onAdd: function () {
         var d = L.DomUtil.create('div', 'trf-ctl' + (/left/.test(pos) ? ' l' : ''));
-        d.innerHTML = '<div class="leaflet-bar"><a href="#" role="button" class="trf-btn" aria-pressed="false" aria-label="Lalu lintas" title="Lalu lintas real-time (TomTom)">🚦</a></div>' +
+        d.innerHTML = '<div class="leaflet-bar"><a href="#" role="button" class="trf-btn" aria-pressed="false" aria-label="Lalu lintas" title="Lalu lintas real-time (TomTom)"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2.5" width="8" height="19" rx="3"/><circle cx="12" cy="7" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="17" r="1.3"/></svg></a></div>' +
           '<div class="trf-chip trf-hide" aria-live="polite"></div>';
         L.DomEvent.disableClickPropagation(d); L.DomEvent.disableScrollPropagation(d);
         d.querySelector('a').addEventListener('click', function (e) { e.preventDefault(); api.toggle(); });
@@ -109,16 +111,17 @@
       if (!chip) return;
       var st = T.last, text = '', cls = '';
       if (!on || !statusOn) { text = ''; }
-      else if (!st) { text = opts.statusEl ? '🚦 menunggu…' : ''; }
-      else if (st.level === 'unknown') { text = opts.statusEl ? '🚦 –' : ''; }
-      else if (st.level === 'ditutup') { text = '🚦 Jalan ditutup'; cls = 'trf-ditutup'; }
+      else if (!st) { text = opts.statusEl ? 'Trafik: menunggu…' : ''; }
+      else if (st.level === 'unknown') { text = opts.statusEl ? 'Trafik: –' : ''; }
+      else if (st.level === 'ditutup') { text = 'Trafik: jalan ditutup'; cls = 'trf-ditutup'; }
       else {
-        text = '🚦 ' + st.label;
+        text = 'Trafik: ' + st.label;
         if (isFinite(st.currentSpeed) && isFinite(st.freeFlowSpeed)) text += ' · ' + Math.round(st.currentSpeed) + '/' + Math.round(st.freeFlowSpeed) + ' km/j';
         cls = 'trf-' + st.level;
         if (st.delaySec >= 60 && st.level !== 'lancar') text += ' · +' + Math.round(st.delaySec / 60) + ' mnt';
       }
       var stale = !!(T.last && Date.now() - T.lastAt > STALE_MS);
+      if (text && stale) text += ' · Cache ' + Math.max(1, Math.round((Date.now() - T.lastAt) / 60000)) + 'm lalu';          // status tidak hanya lewat opasitas/warna
       chip.textContent = text;
       chip.title = T.lastErr ? 'Status lalu lintas gagal diperbarui: ' + T.lastErr : (st && st.confidence != null ? 'Keyakinan data ' + Math.round(st.confidence * 100) + '%' : '');
       chip.className = (opts.statusEl ? (opts.statusEl.className.replace(/\btrf-\S+/g, '').trim() + ' ') : '') + 'trf-chip ' + cls + (stale ? ' trf-stale' : '') + (text ? '' : ' trf-hide');

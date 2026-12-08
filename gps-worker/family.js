@@ -20,6 +20,7 @@ import { fcmReady, sendToMember, clearActiveSos, saveToken, broadcast } from "./
 import { fanout } from "./sos.js";
 import { getVehicleAck, recordVehicleAck, sosActiveTtlMs } from "./sosstate.js";
 import { evaluateGeofences } from "./geo.js";
+import { cctvProximityTick } from "./cctv-near.js";
 
 const STAY_R = 35;                 // m: titik diam direset HANYA bila berpindah > 35 m
 const POOR_ACC = 100;              // m: akurasi lebih buruk = hanya heartbeat (posisi lama dipertahankan)
@@ -157,7 +158,9 @@ export function handleFamilyLocation(req, env, ctx) {
     if (!poor && acc <= 100 && now - at <= 180000) {
       const gj = evaluateGeofences(env, { fid: who.fid, entityId: "u:" + who.uid, kind: "family", uid: who.uid, email: who.email || "", name, lat, lng, acc, at })
         .catch((e) => console.error("family geofence", e && e.message));
-      if (ctx && ctx.waitUntil) { ctx.waitUntil(gj); geofence = "queued"; } else { const r = await gj; geofence = r ? { checked: r.checked, events: r.events.length } : null; }
+      // dekat CCTV -> Telegram (cctv-near.js): fix yang sama, terpisah dari geofence supaya satu gagal tidak menahan yang lain
+      const cj = cctvProximityTick(env, { entityId: "u:" + who.uid, kind: "family", name, lat, lng, acc, at }).catch((e) => console.error("family cctv-near", e && e.message));
+      if (ctx && ctx.waitUntil) { ctx.waitUntil(gj); ctx.waitUntil(cj); geofence = "queued"; } else { const r = await gj; await cj; geofence = r ? { checked: r.checked, events: r.events.length } : null; }
     }
     return reply(env, req, { ok: true, t: now, replay, geofence, mode, stayStartedAt: a.stayAt, place: a.place ? a.place.name : null, heartbeat: !!poor || b.heartbeat === true });
   });

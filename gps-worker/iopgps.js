@@ -19,6 +19,8 @@
 import { authenticate, totpAttempt, kvGet, kvSet, pushAll, pushEmail, pushNativeSos, audioUpload, audioList } from "./index.js";
 import { reply, corsFor, SEC_HEADERS, originOk, rateLimit, rateLimitMem, clientIp, audit, securityAudit, assertNotBlocked, recordFailure, clearFailures, HttpError, cleanText, validLat, validLng, isNum, FID_RE } from "./security.js";
 import { telegram, telegramConfig, telegramHealth, vehicleGeofenceTick } from "./geo.js";
+import { cctvProximityTick } from "./cctv-near.js";
+import { pruneNearClips } from "./cctv.js";
 import { fanout, SOURCE_LABEL } from "./sos.js";
 import { getVehicleAck, recordVehicleAck, vehicleSuppressReason, claimVehicleCooldown, sosWindowMs, sosActiveTtlMs } from "./sosstate.js";
 import { fcmReady, broadcast, clearActiveSos } from "./fcm.js";
@@ -830,13 +832,14 @@ export async function iopTick(env) {
     // supaya memakai titik yang sama persis dengan yang baru ditarik (bukan salinan cache) dan tidak terhitung dua kali per menit.
     await Promise.all([
       vehicleGeofenceTick(env, tickState).catch((e) => console.error("iop geofence", e && e.message)),
+      tickState && tickState.online ? cctvProximityTick(env, { entityId: "vehicle:gs10g", kind: "vehicle", name: unitName(env), lat: tickState.lat, lng: tickState.lng, acc: 0, at: Math.min(tickState.gpsMs || tickState.serverMs || Date.now(), Date.now()) }).catch((e) => console.error("iop cctv-near", e && e.message)) : null,
       parkingLockTick(env, tickState, () => familyFids(env)).catch((e) => console.error("iop parkinglock", e && e.message)),
     ]);
   }
   await alarmCheck(env, {}).catch((e) => console.error("iop alarms", e && e.error));
   const capP = tickState ? runCctvCapture(env, tickState) : null;                  // setelah alarmCheck: SOS baru sudah tercatat; alarm/SOS tidak pernah menunggu klip CCTV
   if (new Date().getUTCMinutes() % 5 === 0) await readMileage(env, true).catch(() => {});
-  if (new Date().getUTCMinutes() === 7) { await env.DB.prepare("DELETE FROM processed_alarms WHERE created_at < ?").bind(Date.now() - 120 * 86400000).run().catch(() => {}); await pruneTrack(env, 180); await pruneCaptures(env); }   // log + klip CCTV > 7 hari
+  if (new Date().getUTCMinutes() === 7) { await pruneNearClips(env).catch(() => {}); await env.DB.prepare("DELETE FROM processed_alarms WHERE created_at < ?").bind(Date.now() - 120 * 86400000).run().catch(() => {}); await pruneTrack(env, 180); await pruneCaptures(env); }   // log + klip CCTV > 7 hari
   if (capP) await capP;
 }
 
