@@ -28,6 +28,7 @@ public class MainActivity extends BridgeActivity implements ModifiedMainActivity
         installMapsLinkHandler();                          // tombol "Navigasi Google Maps (Motor)": teruskan ke aplikasi Google Maps
         AppMessagingService.createChannels(this);          // channel SOS alarm + kabar keluarga (IMPORTANCE_HIGH)
         wakeIfSos(getIntent());
+        openGeoFromIntent(getIntent());
         askFullScreenIntentPermission();
     }
 
@@ -94,6 +95,7 @@ public class MainActivity extends BridgeActivity implements ModifiedMainActivity
         super.onNewIntent(intent);
         setIntent(intent);
         wakeIfSos(intent);
+        openGeoFromIntent(intent);
     }
 
     /**
@@ -119,6 +121,32 @@ public class MainActivity extends BridgeActivity implements ModifiedMainActivity
             final String url = b.build().toString();
             final android.webkit.WebView wv = getBridge().getWebView();
             wv.postDelayed(new Runnable() { @Override public void run() { try { wv.loadUrl(url); } catch (Exception ignored) {} } }, 250);
+        } catch (Exception ignored) {}
+    }
+
+    /**
+     * Ketukan notifikasi geofence FCM (data type=geo_leave|geo_arrive + lat/lng) saat aplikasi di latar belakang: muat <server>/?geo=1&type=..&lat=..&lng=..
+     * sehingga index.html (travel-ctx.js) langsung membuka sheet "Keluar area" dengan status trafik + CCTV terdekat. Tidak menyentuh jalur SOS.
+     */
+    private void openGeoFromIntent(Intent in) {
+        try {
+            if (in == null) return;
+            String type = in.getStringExtra("type");
+            if (type == null || !type.startsWith("geo_")) return;
+            String lat = in.getStringExtra("lat"), lng = in.getStringExtra("lng");
+            if (lat == null || lat.isEmpty() || lng == null || lng.isEmpty()) return;
+            String base = getBridge().getServerUrl();
+            if (base == null || base.isEmpty()) return;
+            Uri.Builder b = Uri.parse(base).buildUpon().clearQuery().appendQueryParameter("geo", "1")
+                .appendQueryParameter("type", type).appendQueryParameter("lat", lat).appendQueryParameter("lng", lng);
+            String name = in.getStringExtra("name"), at = in.getStringExtra("at"), sender = in.getStringExtra("senderId");
+            if (name != null && !name.isEmpty()) b.appendQueryParameter("name", name);
+            if (at != null && !at.isEmpty()) b.appendQueryParameter("at", at);
+            if ("gps-tracker".equals(sender)) b.appendQueryParameter("src", "vehicle");
+            in.removeExtra("type");                       // jangan memuat ulang tiap aplikasi dilanjutkan
+            final String url = b.build().toString();
+            final android.webkit.WebView wv = getBridge().getWebView();
+            wv.postDelayed(new Runnable() { @Override public void run() { try { wv.loadUrl(url); } catch (Exception ignored) {} } }, 400);
         } catch (Exception ignored) {}
     }
 
