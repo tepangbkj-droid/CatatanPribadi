@@ -25,6 +25,7 @@ import { fanout, SOURCE_LABEL } from "./sos.js";
 import { getVehicleAck, recordVehicleAck, vehicleSuppressReason, claimVehicleCooldown, sosWindowMs, sosActiveTtlMs } from "./sosstate.js";
 import { fcmReady, broadcast, clearActiveSos } from "./fcm.js";
 import { replayGuard } from "./replay.js";
+import { engineTick, engineView } from "./engine.js";
 import { getLock, setLock, parkingLockTick } from "./parkinglock.js";
 import { captureTick, pruneCaptures, getCaptureStatus, setCaptureMode, CAPTURE_MODES } from "./cctv.js";   // v4.2.10 Geofence-Triggered CCTV Capture
 import { bioStatus, bioRegisterOptions, bioRegisterVerify, bioChallenge, bioDelete, bioVerifyAssertion } from "./biometric.js";

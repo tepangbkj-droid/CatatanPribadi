@@ -8,6 +8,7 @@
 import { smoothFix, HARD_REJECT } from "./gpsfix.js";
 import { guarded, reply, HttpError, FID_RE, UID_RE, cleanText, validLat, validLng, isNum, haversineM, audit, securityAudit } from "./security.js";
 import { fcmReady, broadcast, sendToMember } from "./fcm.js";
+import { trustedNear } from "./engine.js";
 import { pushAll, pushExceptEmail } from "./index.js";   // Web Push VAPID (impor sirkular aman: hanya dipakai saat fungsi dipanggil)
 
 const STILL_RADIUS_M = 40;       // radius diam
