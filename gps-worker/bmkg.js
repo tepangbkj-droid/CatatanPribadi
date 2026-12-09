@@ -235,9 +235,19 @@ async function resolveAdm4(lat, lon, zoom) {
   let pcode = ISO_PROV[iso];
   if (!pcode) { const p = bestMatch(await wilayahList("provinces"), prov, 0.3); if (!p) throw new Error("provinsi tidak cocok (" + (prov[0] || iso || "?") + ")"); pcode = p.code; }
   const regs = await wilayahList("regencies", pcode);
-  const k = bestMatch(regs, kab, 0.3); if (!k) throw new Error("kabupaten/kota tidak cocok (" + (kab[0] || "?") + ")");
-  const dsts = await wilayahList("districts", k.code);
-  const c = bestMatch(dsts, kec.length ? kec : des, 0.3) || dsts[0];
+  // Beberapa kota punya nama mirip (DKI: "Jakarta" cocok ke 5 kota administrasi dengan skor sama). Dulu yang pertama di daftar (Jakarta Pusat -> Gambir)
+  // dipakai begitu saja. Sekarang semua kandidat diuji: dipilih kota yang KECAMATANNYA benar-benar cocok dengan nama dari koordinat.
+  const kabCands = regs.map((r) => ({ r, sc: Math.max(0, ...kab.map((n) => sim(n, r.name))) })).filter((x) => x.sc >= 0.3).sort((a, b) => b.sc - a.sc).slice(0, 6);
+  if (!kabCands.length) throw new Error("kabupaten/kota tidak cocok (" + (kab[0] || "?") + ")");
+  const kecNames = kec.length ? kec : des;
+  let best = null;                                                       // kecocokan kecamatan TERBAIK di semua kota kandidat (bukan yang pertama lolos: "Srengseng Sawah" ~ "Sawah Besar" = 0,5)
+  for (const cand of kabCands) {
+    const d = await wilayahList("districts", cand.r.code);
+    for (const it of d) for (const n of kecNames.concat(des)) { const sc = sim(n, it.name); if (!best || sc > best.sc) best = { sc, k: cand.r, c: it }; }
+    if (best && best.sc >= 1) break;
+  }
+  if (!best || best.sc < 0.5) throw new Error("kecamatan tidak cocok (" + (kecNames[0] || "?") + ")");           // lebih baik tanpa data daripada cuaca wilayah lain
+  const k = best.k, c = best.c;
   const vils = await wilayahList("villages", c.code);
   const v = bestMatch(vils, des, 0.3) || vils[0];
   if (!ADM4_RE.test(v.code)) throw new Error("format kode wilayah tak dikenal: " + v.code);
@@ -267,7 +277,7 @@ export async function weatherAt(env, ctx, lat, lon, adm4Hint) {
   const attempts = [[lat, lon, 0, null], [lat, lon, 14, null], [lat + 0.015, lon, 0, "sekitar"], [lat - 0.015, lon, 0, "sekitar"], [lat, lon + 0.015, 0, "sekitar"]];
   for (const [la, lo, z, label] of attempts) {
     let rr;
-    try { const k = `adm4:${la.toFixed(3)},${lo.toFixed(3)}` + (z ? ":z" + z : ""); rr = await cached(env, ctx, k, TTL.adm4, () => resolveAdm4(la.toFixed(3), lo.toFixed(3), z)); }
+    try { const k = `adm4v2:${la.toFixed(3)},${lo.toFixed(3)}` + (z ? ":z" + z : ""); rr = await cached(env, ctx, k, TTL.adm4, () => resolveAdm4(la.toFixed(3), lo.toFixed(3), z)); }
     catch (e) { lastErr = e; if (e && e.code === "outside_id") break; continue; }
     const cands = [rr.data.adm4].concat(rr.data.alts || []).filter((v) => !tried.includes(v));
     for (let i = 0; i < cands.length; i++) {
