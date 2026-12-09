@@ -114,7 +114,8 @@ export async function cctvProximityTick(env, ent) {
     st.cd = st.cd || {}; st.pend = st.pend || {};
 
     // 1) mendekati / melintas kamera baru
-    const fresh = camerasNear(seg, cur, R).filter((c) => now - (st.cd[c.id] || 0) > NOTIFY_CD_MS).slice(0, MAX_CAMS);
+    st.in = st.in || {};
+    const fresh = camerasNear(seg, cur, R).filter((c) => now - (st.cd[c.id] || 0) > NOTIFY_CD_MS && !st.in[c.id]).slice(0, MAX_CAMS);   // kamera yang sudah "di dalam radius" (mis. motor parkir) tidak memicu ulang tiap 15 menit
     if (fresh.length && Object.keys(st.pend).length < MAX_PEND) {
       const lines = [], buttons = [];
       let clipBudget = 1;                                                                 // maks 1 tangkapan per siklus (hemat waktu cron & subrequest)
@@ -149,6 +150,7 @@ export async function cctvProximityTick(env, ent) {
     }
 
     for (const k of Object.keys(st.cd)) if (now - st.cd[k] > 3600000) delete st.cd[k];
+    { const inNow = {}; for (const c of camerasNear(null, cur, R)) inNow[c.id] = 1; for (const c of fresh) inNow[c.id] = inNow[c.id] || (haversine(lat, lng, c.lat, c.lng) <= R ? 1 : 0); st.in = inNow; }
     st.p = { lat, lng, at };
     const dirty = res.near.length > 0 || res.gone.length > 0 || !fromMem, lastSaved = hit ? hit.saved : 0;
     if (stMem.size > 300) stMem.delete(stMem.keys().next().value);

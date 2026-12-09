@@ -132,3 +132,9 @@ CREATE INDEX IF NOT EXISTS idx_ccl_time ON cctv_capture_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ccl_cam ON cctv_capture_logs(camera_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS vehicle_trips (id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, ended_at INTEGER, start_lat REAL, start_lng REAL, end_lat REAL, end_lng REAL, dist_m REAL NOT NULL DEFAULT 0, max_kmh INTEGER NOT NULL DEFAULT 0, moving_sec INTEGER NOT NULL DEFAULT 0, route TEXT, end_reason TEXT, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_vt_start ON vehicle_trips(started_at);
+
+-- Tabel dari migrasi 0006 & 0009 (workflow deploy hanya menjalankan schema.sql, bukan migrations/)
+CREATE TABLE IF NOT EXISTS sos_dispatch_log (alarm_id TEXT PRIMARY KEY, source TEXT NOT NULL, at INTEGER NOT NULL, telegram_ok INTEGER DEFAULT 0, web_sent INTEGER DEFAULT 0, fcm_sent INTEGER DEFAULT 0, detail TEXT);
+CREATE INDEX IF NOT EXISTS idx_sos_dispatch_at ON sos_dispatch_log(at);
+CREATE TABLE IF NOT EXISTS parking_lock_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, dist_m REAL NOT NULL, lat REAL, lng REAL, seq INTEGER NOT NULL DEFAULT 1, push_web INTEGER NOT NULL DEFAULT 0, push_fcm INTEGER NOT NULL DEFAULT 0, telegram_ok INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_parking_lock_events_at ON parking_lock_events(at);

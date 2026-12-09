@@ -1020,7 +1020,8 @@ const readJson = async (req) => { const t = await req.text(); if (t.length > 400
 
 async function buildStatus(env, who, fresh) {
   let st = await kvGet(env, "iop_state").catch(() => null), err = null;
-  if (fresh || !st || Date.now() - (Number(st.at) || 0) > 45000) { try { st = await refreshState(env, !!fresh); } catch (e) { err = e; if (!st) throw e; } }
+  const liveMs = st && (st.engineRunning === true || Number(st.speed) > 0) ? 12000 : 45000;      // motor jalan: spidometer butuh data <= 12 dtk (refreshState tetap cache 10 dtk)
+    if (fresh || !st || Date.now() - (Number(st.at) || 0) > liveMs) { try { st = await refreshState(env, !!fresh); } catch (e) { err = e; if (!st) throw e; } }
   st = enforceFreshness(st, Date.now(), statusLimit(env));       // data tersimpan ikut menua: tracker mati tidak pernah tampil bergerak
   const eng = await engineView(env, st).catch(() => ({ engineRunning: false, engineLabel: "" }));      // mesin hidup dihitung ulang terhadap umur data (tanpa menulis)
   const tz0 = Number(env.TIMEZONE) || 7, srv = await tripTotals(env, Date.now(), tz0).catch(() => null), ride = await rideLive(env).catch(() => null);

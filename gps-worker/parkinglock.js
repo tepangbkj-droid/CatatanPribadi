@@ -13,7 +13,7 @@ import { validLat, validLng, haversineM } from "./security.js";
 import { telegram } from "./geo.js";
 import { kvGet, kvSet, pushAll } from "./index.js";
 import { fcmReady, broadcast } from "./fcm.js";
-import { trustedNear } from "./engine.js";
+import { trustedNear, withEngine } from "./engine.js";
 
 const KEY = "parking_lock";
 export const LOCK_MIN_RADIUS = 10, LOCK_MAX_RADIUS = 100, LOCK_DEFAULT_RADIUS = 15;
@@ -72,6 +72,7 @@ export async function parkingLockTick(env, st, fids) {
   const s = await kvGet(env, KEY).catch(() => null);
   if (!s || s.on !== true) return;
   if (!st || !st.online || !validLat(st.lat) || !validLng(st.lng)) return;      // data basi/offline: jangan menebak
+  st = await withEngine(env, st).catch(() => st);                                // status mesin selalu terisi (tanpa ini, undefined dianggap "mesin hidup" => kunci tak pernah aktif)
   const now = Date.now(), n = { ...s, samples: Array.isArray(s.samples) ? s.samples.slice(-5) : [] };
   if (st.engineRunning !== false) {                                               // mesin hidup (engine.js, bukan ACC mentah) / status tidak pasti: lepas kunci titik parkir
     if (n.anchor || n.offSince || n.alerts || n.breach) { n.anchor = null; n.offSince = 0; n.samples = []; n.breach = 0; n.alerts = 0; n.lastAlertAt = 0; await kvSet(env, KEY, n); }
