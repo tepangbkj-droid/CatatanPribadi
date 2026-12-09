@@ -10,8 +10,8 @@ test("kasus lapangan: ACC mati + Aki 14.1 V segar => mesin HIDUP, dan label juju
   assert.equal(engineLabel(st({}), { running: true }), "ACC Mati · Charging 14.1 V");
 });
 test("ACC=1 menyalakan mesin walau tegangan tak terbaca", () => assert.equal(engineEval(null, st({ acc: true, voltageV: null }), T0).next.running, true));
-test("tegangan 13.4 V tapi data > 90 dtk (masih <= 180) TIDAK menyalakan", () => assert.equal(engineEval(null, st({ ageSec: 120 }), T0).next.running, false));
-test("histeresis mati: tetap hidup sampai acc!==1 dan < 12.9 V bertahan >= 60 dtk", () => {
+test("tegangan 13.5 V tapi data > 90 dtk (masih <= 180) TIDAK menyalakan", () => assert.equal(engineEval(null, st({ ageSec: 120 }), T0).next.running, false));
+test("histeresis mati: tetap hidup sampai acc!==1 dan < 12.8 V bertahan >= 60 dtk", () => {
   let r = engineEval(null, st({}), T0); let p = r.next;
   r = engineEval(p, st({ voltageV: 12.5 }), T0 + 1000); assert.equal(r.next.running, true); assert.equal(r.next.reason, "off_pending"); p = r.next;
   r = engineEval(p, st({ voltageV: 12.4 }), T0 + 30_000); assert.equal(r.next.running, true); p = r.next;
@@ -22,7 +22,7 @@ test("idle/Stop&Start: tegangan turun sebentar lalu pulih => tidak mati (kandida
   p = engineEval(p, st({ voltageV: 12.0 }), T0 + 5000).next; assert.ok(p.engineOffCandidateSince > 0);
   const r = engineEval(p, st({ voltageV: 13.0 }), T0 + 40_000); assert.equal(r.next.running, true); assert.equal(r.next.engineOffCandidateSince, 0);   // 12.9-13.4 = pita tahan
 });
-test("pita tahan 12.9-13.4 V tidak menyalakan mesin yang mati", () => assert.equal(engineEval(null, st({ voltageV: 13.1 }), T0).next.running, false));
+test("pita tahan 12.8-13.2 V tidak menyalakan mesin yang mati", () => assert.equal(engineEval(null, st({ voltageV: 13.1 }), T0).next.running, false));
 test("telemetri basi/offline: tidak menebak, status ditahan, ditutup setelah 15 menit", () => {
   let p = engineEval(null, st({}), T0).next;
   let r = engineEval(p, { online: false, ageSec: 400 }, T0 + 5 * 60000); assert.equal(r.next.running, true); assert.equal(r.next.reason, "stale_hold");
