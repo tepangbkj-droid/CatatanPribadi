@@ -130,3 +130,5 @@ INSERT OR IGNORE INTO kv (k, v, updated_at) VALUES ('cctv_capture_mode', '"parki
 CREATE TABLE IF NOT EXISTS cctv_capture_logs (id TEXT PRIMARY KEY, camera_id TEXT NOT NULL, camera_name TEXT, lat REAL, lng REAL, r2_key TEXT, stream_url TEXT, trigger_mode TEXT NOT NULL CHECK (trigger_mode IN ('parking_or_sos','always_moving')), created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_ccl_time ON cctv_capture_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ccl_cam ON cctv_capture_logs(camera_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS vehicle_trips (id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, ended_at INTEGER, start_lat REAL, start_lng REAL, end_lat REAL, end_lng REAL, dist_m REAL NOT NULL DEFAULT 0, max_kmh INTEGER NOT NULL DEFAULT 0, moving_sec INTEGER NOT NULL DEFAULT 0, route TEXT, end_reason TEXT, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_vt_start ON vehicle_trips(started_at);

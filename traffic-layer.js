@@ -17,7 +17,7 @@
  * Layer ada di pane khusus z-index 250: DI ATAS basemap (200), DI BAWAH garis rute (400),
  * marker GPS / CCTV (600) dan popup (700).
  * Hemat kuota status: fetch hanya bila posisi bergeser >= 200 m ATAU data > 3 mnt; saat diam
- * (speed < 3 km/j) cukup tiap 10 mnt; tab tersembunyi = berhenti; gagal = backoff.
+ * (speed < 3 km/jam) cukup tiap 10 mnt; tab tersembunyi = berhenti; gagal = backoff.
  * ===================================================================================== */
 (function (global) {
   'use strict';

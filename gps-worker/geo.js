@@ -206,10 +206,11 @@ export function handlePing(req, env, ctx) {
 //   Transisi "diklaim" lewat UPDATE ... WHERE inside=<lama> (atomik): dua permintaan paralel tidak mengirim ganda.
 //   Kirim langsung dari Worker: Telegram Bot API + Web Push VAPID (+ FCM native), tanpa menunggu PWA dibuka.
 // =====================================================================================
+const EXIT_CONFIRM_MS = 90000;                               // keluar harus bertahan >= 90 dtk ATAU 2 polling beruntun
 const GEO_MAX_ACC_M = 100;                                   // fix lebih buruk dari ini diabaikan (bukan bukti keluar)
 const geoNum = (v, d) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : d; };
-const exitCooldownMs = (env) => geoNum(env.GEO_REALERT_SEC, 300) * 1000;        // jeda minimum antar alert KELUAR utk geofence+entitas yang sama
-const enterCooldownMs = (env) => geoNum(env.GEO_ENTER_REALERT_SEC, 120) * 1000;  // jeda minimum antar alert TIBA
+const exitCooldownMs = (env) => Math.max(600, geoNum(env.GEO_REALERT_SEC, 600)) * 1000;        // jeda minimum >= 10 menit per area (KELUAR dan TIBA berbagi jeda) agar tidak spam
+const enterCooldownMs = (env) => Math.max(600, geoNum(env.GEO_ENTER_REALERT_SEC, 600)) * 1000;  // jeda minimum >= 10 menit per area
 const confirmN = (env) => Math.max(1, Math.min(5, Math.round(geoNum(env.GEO_CONFIRM_N, 1))));   // 1 = langsung (real-time); naikkan bila GPS sering meloncat
 
 let geoReady = false;
@@ -275,13 +276,13 @@ export async function evaluateGeofences(env, ent) {
     await ensureGeoSchema(env);
     const places = await activePlaces(env, ent.fid);
     if (!places.length) return res;
-    const states = new Map((((await env.DB.prepare("SELECT geofence_id,inside,cand,cand_n,cand_since,last_exit_alert_at,last_enter_alert_at FROM geofence_state WHERE fid=? AND entity_id=?").bind(ent.fid, ent.entityId).all()).results) || []).map((r) => [r.geofence_id, r]));
+    const states = new Map((((await env.DB.prepare("SELECT geofence_id,inside,cand,cand_n,cand_since,last_exit_alert_at,last_enter_alert_at,last_alert_at FROM geofence_state WHERE fid=? AND entity_id=?").bind(ent.fid, ent.entityId).all()).results) || []).map((r) => [r.geofence_id, r]));
     const writes = [], pending = [], need = confirmN(env);
     for (const pl of places) {
       res.checked++;
       const s = states.get(pl.id), d = haversineM({ lat: ent.lat, lng: ent.lng }, pl), was = s ? !!s.inside : null;
-      // Histeresis: sudah di dalam -> baru dianggap keluar bila melewati radius + margin (10 m / 10% radius + separuh akurasi); di luar -> masuk saat <= radius.
-      const exitAt = pl.radius + Math.max(10, pl.radius * 0.1) + Math.min(acc, 60) * 0.5;
+      // Histeresis: sudah di dalam -> baru dianggap keluar bila melewati radius + max(80 m, akurasi); di luar -> masuk saat <= radius.
+      const exitAt = pl.radius + Math.max(80, Math.min(acc, 150));
       const nowIn = was ? d <= exitAt : d <= pl.radius;
       if (was === null) {                                      // pertama kali: catat posisi awal SAJA (tanpa notifikasi)
         writes.push(env.DB.prepare("INSERT OR IGNORE INTO geofence_state(fid,entity_id,geofence_id,entity_kind,entity_name,inside,last_change_at,last_lat,last_lng,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
@@ -293,7 +294,9 @@ export async function evaluateGeofences(env, ent) {
         continue;
       }
       const n = (s.cand === (nowIn ? 1 : 0) ? s.cand_n : 0) + 1;
-      if (n < need) {                                          // belum terkonfirmasi (hanya bila GEO_CONFIRM_N > 1)
+      const candSince = n === 1 ? now : (Number(s.cand_since) || now);
+      const exitHold = !nowIn && !(n >= 2 || now - candSince >= EXIT_CONFIRM_MS);      // KELUAR: 2 polling beruntun atau bertahan >= 90 dtk
+      if (n < need || exitHold) {                              // belum terkonfirmasi
         writes.push(env.DB.prepare("UPDATE geofence_state SET cand=?,cand_n=?,cand_since=? WHERE fid=? AND entity_id=? AND geofence_id=?").bind(nowIn ? 1 : 0, n, n === 1 ? now : s.cand_since, ent.fid, ent.entityId, pl.id));
         continue;
       }
@@ -302,13 +305,18 @@ export async function evaluateGeofences(env, ent) {
     if (writes.length) await env.DB.batch(writes);
     const jobs = [];
     for (const { pl, nowIn, was, d, s } of pending) {
-      const lastAlert = Number(nowIn ? s.last_enter_alert_at : s.last_exit_alert_at) || 0, cool = nowIn ? enterCooldownMs(env) : exitCooldownMs(env);
-      const send = now - lastAlert >= cool;                    // anti-spam: dalam masa jeda state tetap berubah, tetapi alert ditahan
+      const lastAlert = Math.max(Number(s.last_exit_alert_at) || 0, Number(s.last_enter_alert_at) || 0, Number(s.last_alert_at) || 0), cool = nowIn ? enterCooldownMs(env) : exitCooldownMs(env);
+      let send = now - lastAlert >= cool;                      // anti-spam per AREA: dalam masa jeda state tetap berubah, tetapi alert ditahan
+      let quiet = null;
+      if (send && !nowIn && ent.kind === "vehicle") {          // motor keluar area bareng HP keluarga tepercaya = aman: log tenang, bukan alarm
+        const tc = await trustedNear(env, ent.lat, ent.lng, now);
+        if (tc.ok) { send = false; quiet = "accompanied:" + tc.who; console.log("geofence quiet", JSON.stringify({ entity: ent.entityId, place: pl.id, who: tc.who, distM: tc.distM })); }
+      }
       const col = nowIn ? "last_enter_alert_at" : "last_exit_alert_at";
       const claim = await env.DB.prepare(`UPDATE geofence_state SET inside=?,cand=NULL,cand_n=0,cand_since=0,last_change_at=?,last_lat=?,last_lng=?,entity_name=?,updated_at=?${send ? `,${col}=?,last_alert_at=?` : ""} WHERE fid=? AND entity_id=? AND geofence_id=? AND inside=?`)
         .bind(...[nowIn ? 1 : 0, at, ent.lat, ent.lng, cleanText(ent.name, 30), now, ...(send ? [now, now] : []), ent.fid, ent.entityId, pl.id, was ? 1 : 0]).run();
       if (!(claim && claim.meta && claim.meta.changes > 0)) continue;   // permintaan lain sudah mengklaim transisi ini
-      res.events.push({ place: pl.name, type: nowIn ? "arrive" : "leave", alerted: send });
+      res.events.push({ place: pl.name, type: nowIn ? "arrive" : "leave", alerted: send, quiet });
       if (send) jobs.push(dispatchGeo(env, ent, pl, nowIn, d, at).catch((e) => console.error("geofence dispatch", e && e.message)));
     }
     if (jobs.length) await Promise.all(jobs);

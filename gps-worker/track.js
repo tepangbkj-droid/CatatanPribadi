@@ -11,7 +11,9 @@ const STOP_MIN_SEC = 180;          // berhenti > 3 menit = titik berhenti
 const MOVE_KMH = 5;                // di bawah ini dianggap diam
 const GAP_SEC = 900;               // jeda > 15 menit antar titik = tidak ada data (bukan parkir)
 const JITTER_M = 25;               // lompatan < 25 m saat pelan = geseran sinyal, tidak dihitung jarak
-const MAX_KMH = 220;               // lompatan lebih cepat dari ini = titik teleportasi, dibuang
+const MAX_KMH = 140;               // kecepatan implikasi > 140 km/jam = titik teleportasi, dibuang (Gear 125 tidak mungkin secepat itu)
+const MIN_SAT = 5;                 // titik dengan satelit < 5 tidak dipercaya (bila jumlah satelit diketahui)
+const MIN_STEP_M = 15;             // langkah < 15 m = geseran sinyal, tidak menambah jarak
 
 let ready = null;
 export async function ensureTrackTables(env) {
@@ -89,6 +91,7 @@ function clean(points) {
   const out = [];
   for (const p of points) {
     if (!p || !validLat(p.lat) || !validLng(p.lng) || (!p.lat && !p.lng)) continue;
+    if (p.sat !== undefined && p.sat !== null && Number(p.sat) < MIN_SAT) continue;      // fix lemah: abaikan
     const prev = out[out.length - 1];
     if (prev) {
       const dt = (p.t - prev.t) / 1000;
@@ -122,7 +125,7 @@ export function summarize(raw) {
     if (dt > GAP_SEC) { s.gapSec += Math.round(dt); closeRun(); if (idle) { run = { first: p, last: p, n: 1, sLat: p.lat, sLng: p.lng }; } continue; }
     const d = distM(q, p), slow = Math.max(sp, Number(q.speedKmh) || 0) < MOVE_KMH;
     if (slow) { s.parkedSec += Math.round(dt); if (d >= JITTER_M * 4) meters += d; }   // pelan tetapi benar-benar pindah (data jarang)
-    else { s.movingSec += Math.round(dt); meters += d; }
+    else { s.movingSec += Math.round(dt); if (d >= MIN_STEP_M) meters += d; }
   }
   closeRun();
   s.distanceKm = Math.round(meters / 10) / 100;
@@ -148,9 +151,9 @@ export async function logTrackPoint(env, st) {
 export async function dbPoints(env, from, to) {
   if (!env.DB) return [];
   await ensureTrackTables(env).catch(() => {});
-  const a = await env.DB.prepare("SELECT t,lat,lng,speed FROM device_track_logs WHERE t BETWEEN ? AND ? ORDER BY t LIMIT 20000").bind(from, to).all().catch(() => ({ results: [] }));
+  const a = await env.DB.prepare("SELECT t,lat,lng,speed,satellites AS sat FROM device_track_logs WHERE t BETWEEN ? AND ? ORDER BY t LIMIT 20000").bind(from, to).all().catch(() => ({ results: [] }));
   const b = await env.DB.prepare("SELECT t,lat,lon AS lng,speed FROM positions WHERE t BETWEEN ? AND ? ORDER BY t LIMIT 20000").bind(from, to).all().catch(() => ({ results: [] }));
-  const fix = (r) => ({ t: r.t, lat: r.lat, lng: r.lng, speedKmh: Math.round(r.speed || 0) });
+  const fix = (r) => ({ t: r.t, lat: r.lat, lng: r.lng, speedKmh: Math.round(r.speed || 0), sat: r.sat === undefined ? undefined : r.sat });
   return mergePoints((a.results || []).map(fix), (b.results || []).map(fix));
 }
 export async function kmFromDb(env, from, to) { return summarize(await dbPoints(env, from, to)).summary.distanceKm; }
@@ -166,5 +169,95 @@ export async function dailyKm(env, now, tz, days) {
     const a = from + i * DAY, b = a + DAY;
     out.push({ date: dateStr(a, tz), km: summarize(pts.filter((p) => p.t >= a && p.t < b)).summary.distanceKm });
   }
+  return out;
+}
+
+
+// =====================================================================================
+// SESI PERJALANAN MOTOR (server) — terikat engineRunning (engine.js), BUKAN acc mentah dan BUKAN kecepatan HP.
+//   mulai: engineRunning false -> true (termasuk dipanaskan di 0 km/jam); selesai: true -> false (setelah histeresis 60 dtk) atau stale_timeout.
+//   id = "r" + engineSince (cap waktu telemetri) => INSERT OR IGNORE: buka-tutup app, polling ulang, dan dua isolate tidak menggandakan sesi.
+//   Jarak = titik device_track_logs di dalam sesi, difilter (koordinat valid, satelit >= 5, langkah >= 15 m, kecepatan implikasi <= 140 km/jam).
+//   Tidak membuang segmen hanya karena acc = 0: kecocokan sesi ditentukan engineRunning.
+// =====================================================================================
+let tripReady = null;
+export async function ensureTripTable(env) {
+  if (!env.DB) return;
+  if (!tripReady) tripReady = (async () => {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS vehicle_trips (id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, ended_at INTEGER, start_lat REAL, start_lng REAL, end_lat REAL, end_lng REAL, dist_m REAL NOT NULL DEFAULT 0, max_kmh INTEGER NOT NULL DEFAULT 0, moving_sec INTEGER NOT NULL DEFAULT 0, route TEXT, end_reason TEXT, created_at INTEGER NOT NULL)").run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_vt_start ON vehicle_trips(started_at)").run();
+  })().catch((e) => { tripReady = null; throw e; });
+  return tripReady;
+}
+/** Murni: ringkasan jarak sesi dari daftar titik. */
+export function rideDistance(points) {
+  const { summary, points: pts } = summarize(points || []);
+  const route = downsample(pts, 120).map((p) => [Math.round(p.lat * 1e5) / 1e5, Math.round(p.lng * 1e5) / 1e5]);
+  return { distM: Math.round(summary.distanceKm * 1000), maxKmh: summary.maxSpeedKmh, movingSec: summary.movingSec, count: summary.count, route };
+}
+async function sessionPoints(env, from, to) {
+  const a = await env.DB.prepare("SELECT t,lat,lng,speed,satellites AS sat FROM device_track_logs WHERE t BETWEEN ? AND ? ORDER BY t LIMIT 20000").bind(from, to).all().catch(() => ({ results: [] }));
+  return (a.results || []).map((r) => ({ t: r.t, lat: r.lat, lng: r.lng, speedKmh: Math.round(r.speed || 0), sat: r.sat }));
+}
+export async function rideStart(env, st, startedAt) {
+  if (!env.DB || !(startedAt > 0)) return null;
+  await ensureTripTable(env);
+  const id = "r" + startedAt, now = Date.now();
+  const open = await env.DB.prepare("SELECT id,started_at FROM vehicle_trips WHERE ended_at IS NULL AND id<>? ORDER BY started_at DESC LIMIT 3").bind(id).all().catch(() => ({ results: [] }));
+  for (const o of open.results || []) await rideEnd(env, startedAt, "superseded", null, o.id);        // sesi lama yang menggantung ditutup dulu
+  const ok = st && validLat(st.lat) && validLng(st.lng);
+  await env.DB.prepare("INSERT OR IGNORE INTO vehicle_trips(id,started_at,start_lat,start_lng,created_at) VALUES(?,?,?,?,?)").bind(id, startedAt, ok ? st.lat : null, ok ? st.lng : null, now).run();
+  return id;
+}
+export async function rideEnd(env, endedAt, reason, st, onlyId) {
+  if (!env.DB) return null;
+  await ensureTripTable(env);
+  const row = onlyId ? await env.DB.prepare("SELECT id,started_at FROM vehicle_trips WHERE id=? AND ended_at IS NULL").bind(onlyId).first()
+    : await env.DB.prepare("SELECT id,started_at FROM vehicle_trips WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1").first();
+  if (!row) return null;
+  const end = Math.max(row.started_at, endedAt || Date.now()), d = rideDistance(await sessionPoints(env, row.started_at, end));
+  const last = d.route.length ? d.route[d.route.length - 1] : (st && validLat(st.lat) ? [st.lat, st.lng] : [null, null]);
+  await env.DB.prepare("UPDATE vehicle_trips SET ended_at=?,end_lat=?,end_lng=?,dist_m=?,max_kmh=?,moving_sec=?,route=?,end_reason=? WHERE id=? AND ended_at IS NULL")
+    .bind(end, last[0], last[1], d.distM, d.maxKmh, d.movingSec, JSON.stringify(d.route), String(reason || "engine_off").slice(0, 20), row.id).run();
+  liveMemo = null;
+  return row.id;
+}
+/** Dipanggil engineTick pemanggil (iopgps.refreshState / iopTick) saat ada transisi. tr = hasil engineTick. */
+export async function rideTransition(env, st, tr) {
+  if (!tr || !tr.transition) return null;
+  if (tr.transition === "on") return rideStart(env, st, tr.fields && tr.fields.engineSince || tr.next.engineSince);
+  return rideEnd(env, tr.endedAt, tr.next.reason === "stale_timeout" ? "stale_timeout" : "engine_off", st);
+}
+let liveMemo = null;
+/** Sesi yang sedang berjalan + jarak langsung dari D1 (memo 20 dtk). */
+export async function rideLive(env, now) {
+  now = now || Date.now();
+  if (!env.DB) return null;
+  if (liveMemo && now - liveMemo.at < 20000) return liveMemo.v;
+  await ensureTripTable(env);
+  const row = await env.DB.prepare("SELECT id,started_at,start_lat,start_lng FROM vehicle_trips WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1").first().catch(() => null);
+  let v = null;
+  if (row) { const d = rideDistance(await sessionPoints(env, row.started_at, now)); v = { id: row.id, startedAt: row.started_at, distKm: Math.round(d.distM / 10) / 100, maxKmh: d.maxKmh, durationSec: Math.round((now - row.started_at) / 1000) }; }
+  liveMemo = { at: now, v };
+  return v;
+}
+export async function listTrips(env, limit) {
+  if (!env.DB) return [];
+  await ensureTripTable(env);
+  const r = await env.DB.prepare("SELECT id,started_at,ended_at,start_lat,start_lng,end_lat,end_lng,dist_m,max_kmh,moving_sec,route,end_reason FROM vehicle_trips ORDER BY started_at DESC LIMIT ?").bind(Math.max(1, Math.min(100, Number(limit) || 30))).all().catch(() => ({ results: [] }));
+  return (r.results || []).map((t) => { let route = []; try { route = JSON.parse(t.route || "[]"); } catch (e) { route = []; }
+    return { id: t.id, startedAt: t.started_at, endedAt: t.ended_at, durationSec: t.ended_at ? Math.round((t.ended_at - t.started_at) / 1000) : null, distKm: Math.round((t.dist_m || 0) / 10) / 100,
+      maxKmh: t.max_kmh, movingSec: t.moving_sec, start: t.start_lat == null ? null : { lat: t.start_lat, lng: t.start_lng }, end: t.end_lat == null ? null : { lat: t.end_lat, lng: t.end_lng }, route, endReason: t.end_reason, open: !t.ended_at }; });
+}
+/** Total km dari data server: hari ini (WIB) dan kumulatif (semua sesi tertutup + sesi berjalan). */
+export async function tripTotals(env, now, tz) {
+  const out = { todayKm: 0, totalKm: 0, trips: 0 };
+  if (!env.DB) return out;
+  await ensureTripTable(env);
+  const ds = dayStartMs(now, tz);
+  const a = await env.DB.prepare("SELECT COALESCE(SUM(dist_m),0) AS m, COUNT(*) AS n FROM vehicle_trips WHERE ended_at IS NOT NULL").first().catch(() => null);
+  const b = await env.DB.prepare("SELECT COALESCE(SUM(dist_m),0) AS m FROM vehicle_trips WHERE ended_at IS NOT NULL AND started_at >= ?").bind(ds).first().catch(() => null);
+  const live = await rideLive(env, now).catch(() => null), lk = live ? live.distKm : 0;
+  out.totalKm = Math.round(((a ? a.m : 0) / 1000 + lk) * 100) / 100; out.todayKm = Math.round(((b ? b.m : 0) / 1000 + lk) * 100) / 100; out.trips = (a ? a.n : 0) + (live ? 1 : 0);
   return out;
 }

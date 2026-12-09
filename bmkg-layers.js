@@ -321,7 +321,7 @@
         var c = w.current, pl = w.place || {}, img = safeBmkgImg(c.icon);
         h += '<div class="row"><div class="ic">' + (img ? '<img alt="" src="' + esc(img) + '" onerror="this.replaceWith(document.createTextNode(\'' + wxEmoji(c.desc) + '\'))">' : wxEmoji(c.desc)) + '</div>' +
           '<div><div class="t">' + (c.temp != null ? Math.round(c.temp) + '°C' : '–') + '</div><div class="d">' + esc(c.desc || '-') + '</div></div></div>' +
-          '<div class="m"><span>💧 ' + (c.humidity != null ? Math.round(c.humidity) + '%' : '–') + '</span><span>💨 ' + (c.windKmh != null ? Math.round(c.windKmh) + ' km/j' : '–') + (c.windDir ? ' ' + esc(c.windDir) : '') + '</span>' +
+          '<div class="m"><span>💧 ' + (c.humidity != null ? Math.round(c.humidity) + '%' : '–') + '</span><span>💨 ' + (c.windKmh != null ? Math.round(c.windKmh) + ' km/jam' : '–') + (c.windDir ? ' ' + esc(c.windDir) : '') + '</span>' +
           (c.cloud != null ? '<span>☁️ ' + Math.round(c.cloud) + '%</span>' : '') + (c.visText ? '<span>👁️ ' + esc(c.visText) + '</span>' : '') + (c.rainMm ? '<span>🌧️ ' + c.rainMm + ' mm</span>' : '') + '</div>' +
           '<div class="p">📍 <b>' + esc([pl.desa, pl.kecamatan].filter(Boolean).join(', ') || w.adm4 || '') + '</b>' + (pl.kotkab || pl.provinsi ? '<br>' + esc([pl.kotkab, pl.provinsi].filter(Boolean).join(', ')) : '') + '</div>';
         if (w.next && w.next.length) h += '<div class="nx">' + w.next.slice(0, 8).map(function (n) {

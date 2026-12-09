@@ -13,6 +13,7 @@ import { validLat, validLng, haversineM } from "./security.js";
 import { telegram } from "./geo.js";
 import { kvGet, kvSet, pushAll } from "./index.js";
 import { fcmReady, broadcast } from "./fcm.js";
+import { trustedNear } from "./engine.js";
 
 const KEY = "parking_lock";
 export const LOCK_MIN_RADIUS = 10, LOCK_MAX_RADIUS = 100, LOCK_DEFAULT_RADIUS = 15;
@@ -72,7 +73,7 @@ export async function parkingLockTick(env, st, fids) {
   if (!s || s.on !== true) return;
   if (!st || !st.online || !validLat(st.lat) || !validLng(st.lng)) return;      // data basi/offline: jangan menebak
   const now = Date.now(), n = { ...s, samples: Array.isArray(s.samples) ? s.samples.slice(-5) : [] };
-  if (st.acc !== false) {                                                         // mesin hidup / status tidak pasti: lepas kunci titik parkir
+  if (st.engineRunning !== false) {                                               // mesin hidup (engine.js, bukan ACC mentah) / status tidak pasti: lepas kunci titik parkir
     if (n.anchor || n.offSince || n.alerts || n.breach) { n.anchor = null; n.offSince = 0; n.samples = []; n.breach = 0; n.alerts = 0; n.lastAlertAt = 0; await kvSet(env, KEY, n); }
     return;
   }
@@ -88,7 +89,13 @@ export async function parkingLockTick(env, st, fids) {
   }
   const radius = clampRadius(n.radiusM), dist = haversineM(n.anchor, { lat: st.lat, lng: st.lng });
   n.lastDistM = Math.round(dist);
+  const gpsMs = Number(st.gpsMs) || Number(st.serverMs) || now, lp = n.lastPos;
+  const jump = !!(lp && haversineM(lp, st) > 1000 && Math.abs(gpsMs - (Number(lp.gpsMs) || 0)) < 30000);      // lompatan tunggal > 1000 m dalam < 30 dtk = glitch GPS, bukan bukti
+  n.lastPos = { lat: st.lat, lng: st.lng, gpsMs };
+  if (jump) { await kvSet(env, KEY, n); return; }
   if (dist <= radius) { n.breach = 0; await kvSet(env, KEY, n); return; }
+  const tc = await trustedNear(env, st.lat, st.lng, now);                         // dibawa bareng HP keluarga tepercaya = aman; titik parkir ikut pindah
+  if (tc.ok) { n.anchor = { lat: st.lat, lng: st.lng, at: now, follow: tc.who }; n.breach = 0; n.lastDistM = 0; await kvSet(env, KEY, n); return; }
   n.breach = (n.breach || 0) + 1;
   const far = dist >= Math.max(radius * 3, 60);                                  // jelas bukan jitter GPS (diderek / diangkut): tidak perlu menunggu tick ke-2
   if ((n.breach >= CONFIRM_TICKS || far) && (n.alerts || 0) < MAX_ALERTS && now - (n.lastAlertAt || 0) >= COOLDOWN_MS) {

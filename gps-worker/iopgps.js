@@ -28,7 +28,7 @@ import { replayGuard } from "./replay.js";
 import { getLock, setLock, parkingLockTick } from "./parkinglock.js";
 import { captureTick, pruneCaptures, getCaptureStatus, setCaptureMode, CAPTURE_MODES } from "./cctv.js";   // v4.2.10 Geofence-Triggered CCTV Capture
 import { bioStatus, bioRegisterOptions, bioRegisterVerify, bioChallenge, bioDelete, bioVerifyAssertion } from "./biometric.js";
-import { rangeFromParams, dayStartMs, distM, parsePortalTrack, mergePoints, summarize, downsample, logTrackPoint, dbPoints, kmFromDb, dailyKm, pruneTrack } from "./track.js";
+import { rangeFromParams, dayStartMs, distM, parsePortalTrack, mergePoints, summarize, downsample, logTrackPoint, dbPoints, kmFromDb, dailyKm, pruneTrack, rideTransition, rideLive, listTrips, tripTotals } from "./track.js";
 
 const ALLOWED_HOST = "www.iopgps.com";           // anti-SSRF: hanya host ini
 const UA = "okhttp/4.12.0";                      // sama dengan aplikasi Android resmi IOPGPS
@@ -426,6 +426,11 @@ export async function refreshState(env, force) {
         rawAt = Date.now();
         try { await kvSet(env, "iopgps_raw", { at: Date.now(), device: JSON.stringify(_raw).slice(0, 6000).replace(/("(?:token|password|pwd|secret)[^"]*"\s*:\s*)"[^"]*"/gi, '$1"***"') }); } catch (e) { /* abaikan */ }
       }
+      try {                                            // satu sumber kebenaran mesin hidup (engine.js) + sesi perjalanan server (track.js)
+        const tr = await engineTick(env, state);
+        Object.assign(state, tr.fields);
+        if (tr.transition) await rideTransition(env, state, tr).catch((e) => console.error("iop rideTransition", e && e.message));
+      } catch (e) { console.error("iop engineTick", e && e.message); }
       memState = state;                                // data portal sudah sah: simpan di memori DULU, apa pun nasib D1 di bawah ini
       try { await kvSet(env, "iop_state", state); } catch (e) { console.error("iop kvSet state", e && e.message); }
       if (state.lat !== null && state.online) {      // titik riwayat hanya dari data segar
@@ -730,7 +735,7 @@ export async function autoParkTick(env, st) {
   const park = (await kvGet(env, "iop_parking").catch(() => null)) || {};
   if (typeof park.on === "boolean" && !park.auto) return null;                   // manual / sensor virtual: jangan ditimpa
   const mem = (await kvGet(env, "iop_autopark").catch(() => null)) || {}, now = Date.now();
-  if (st.acc === true) {                                                          // mesin menyala => lepas Mode Parkir otomatis
+  if (st.engineRunning === true) {                                                // mesin menyala (engine.js; bukan ACC mentah) => lepas Mode Parkir otomatis
     if (mem.accOffSince || park.auto) await kvSet(env, "iop_autopark", { accOffSince: 0, at: now });
     if (park.auto && park.on === true) {
       await kvSet(env, "iop_parking", { on: null, at: now, by: "auto" });
@@ -761,7 +766,7 @@ export async function voltageTick(env, st) {
   const n = { v, at: now, lowAt: m.lowAt || 0, zeroAt: m.zeroAt || 0 };
   let kind = null, title = "", body = "";
   if (v === 0 && prev !== null && prev >= 5 && now - n.zeroAt > 30 * 60000) { kind = "cut"; n.zeroAt = now; title = "🔌 Tegangan aki 0 V"; body = `${unitName(env)}: tegangan aki mendadak 0 V (sebelumnya ${prev.toFixed(1)} V). Kabel aki kemungkinan dicabut.`; }
-  else if (v > 0 && v < low && st.acc === false && now - n.lowAt > 6 * 3600000) { kind = "low"; n.lowAt = now; title = "🪫 Aki motor lemah"; body = `${unitName(env)}: tegangan aki ${v.toFixed(1)} V (< ${low} V) saat mesin mati. Segera cek/charge aki.`; }
+  else if (v > 0 && v < low && st.engineRunning !== true && now - n.lowAt > 6 * 3600000) { kind = "low"; n.lowAt = now; title = "🪫 Aki motor lemah"; body = `${unitName(env)}: tegangan aki ${v.toFixed(1)} V (< ${low} V) saat mesin mati. Segera cek/charge aki.`; }
   if (v >= low + 0.4) n.lowAt = 0;
   if (v >= 5) n.zeroAt = 0;
   if (kind || prev === null || Math.abs(v - prev) >= 0.3 || now - (m.at || 0) > 10 * 60000) await kvSet(env, "iop_volt", n).catch(() => {});
@@ -823,6 +828,10 @@ export async function iopTick(env) {
     else if (Date.now() - (h.at || 0) < 10 * 60000) return;
   }
   const tickState = await refreshState(env, true).catch((e) => { console.error("iop state", e && e.error); return null; });
+  if (!tickState) {                                                            // portal gagal: waktu tetap berjalan; sesi ditutup bila telemetri hilang > 15 menit (tidak menebak)
+    const tr = await engineTick(env, { online: false }).catch(() => null);
+    if (tr && tr.transition) await rideTransition(env, null, tr).catch(() => {});
+  }
   if (tickState) {
     await autoParkTick(env, tickState).catch((e) => console.error("iop autopark", e && e.message));    // dulu: agar safeZoneTick memakai status parkir terbaru
     await safeZoneTick(env, tickState).catch((e) => console.error("iop safezone", e && e.message));
@@ -1012,6 +1021,8 @@ async function buildStatus(env, who, fresh) {
   let st = await kvGet(env, "iop_state").catch(() => null), err = null;
   if (fresh || !st || Date.now() - (Number(st.at) || 0) > 45000) { try { st = await refreshState(env, !!fresh); } catch (e) { err = e; if (!st) throw e; } }
   st = enforceFreshness(st, Date.now(), statusLimit(env));       // data tersimpan ikut menua: tracker mati tidak pernah tampil bergerak
+  const eng = await engineView(env, st).catch(() => ({ engineRunning: false, engineLabel: "" }));      // mesin hidup dihitung ulang terhadap umur data (tanpa menulis)
+  const tz0 = Number(env.TIMEZONE) || 7, srv = await tripTotals(env, Date.now(), tz0).catch(() => null), ride = await rideLive(env).catch(() => null);
   const ml = await readMileage(env, false).catch(() => null);
   const still = await kvGet(env, "trk_stationary").catch(() => null);
   const health = (await kvGet(env, "iopgps_health").catch(() => null)) || { ok: true };
@@ -1019,10 +1030,10 @@ async function buildStatus(env, who, fresh) {
   const ctl = await readCtl(env);
   return {
     ok: true, serverTime: Date.now(), canCommand: CMD_ROLES(env, who), isOwner: who.role === "owner",
-    device: { id: DEVICE_ALIAS, label: unitName(env), online: st.online, acc: st.acc, lat: st.lat, lng: st.lng, speedKmh: Math.round(st.speed || 0), heading: st.heading, gpsMs: st.gpsMs, serverMs: st.serverMs, fetchedAt: st.at,
+    device: { id: DEVICE_ALIAS, label: unitName(env), online: st.online, acc: st.acc, engineRunning: eng.engineRunning, engineReason: eng.engineReason || null, engineSince: eng.engineSince || null, engineLabel: eng.engineLabel || "", ride, lat: st.lat, lng: st.lng, speedKmh: Math.round(st.speed || 0), heading: st.heading, gpsMs: st.gpsMs, serverMs: st.serverMs, fetchedAt: st.at,
       satellites: st.satellites ?? null, gsmSignal: st.gsmSignal ?? null, voltageV: st.voltageV ?? null, stateDuration: st.stateDuration || null, relayCut: st.relayCut ?? null, model: st.model || null, motionState: st.motionState ?? 0, stateChangeMs: st.stateChangeMs || null,
       dataAgeSec: st.ageSec, lastSeenMs: st.lastSeenMs || null, offlineReason: st.online ? null : (st.portalOnline ? "data_stale" : "portal_offline") },
-    relay: await relayInfo(env, st), mileage: ml ? { todayKm: ml.today, totalKm: ml.total, at: ml.at } : null,
+    relay: await relayInfo(env, st), mileage: ml ? { todayKm: Math.max(ml.today, srv ? srv.todayKm : 0), totalKm: Math.max(ml.total, srv ? srv.totalKm : 0), at: ml.at, server: srv } : (srv ? { todayKm: srv.todayKm, totalKm: srv.totalKm, at: Date.now(), server: srv } : null),
     stationarySince: st.online ? (still && still.since || null) : null, emergencies: await activeEmergencies(env), alarms: await recentAlarms(env, 10),
     parking: { on: !!(park && park.on === true), mode: park && typeof park.on === "boolean" && !park.auto ? "manual" : "auto", armedAuto: !!(park && park.auto && park.on === true), virtual: !!(park && park.virtual), since: park && park.on === true ? park.at || null : null },
     parkingLock: await getLock(env),
@@ -1251,6 +1262,12 @@ export async function handleIop(req, env, ctx) {
     histMem.set(ck, { at: now, body });
     return reply(env, req, body);
   });
+  // Riwayat perjalanan motor dari server (sesi engineRunning): daftar sesi + total km hari ini (WIB) dan kumulatif.
+  if (path === "/api/device/trips") return wrap(req, env, false, async (who, u) => {
+    aliasCheck(u);
+    const now = Date.now(), tz = Number(env.TIMEZONE) || 7;
+    return reply(env, req, { ok: true, serverTime: now, trips: await listTrips(env, Number(u.searchParams.get("limit")) || 30), live: await rideLive(env, now), totals: await tripTotals(env, now, tz) });
+  });
   // Jarak tempuh nyata: portal + hitung dari titik GPS tersimpan (bukan 0 km). ?range=... / ?date=... ; daily=0 untuk melewatkan rekap 7 hari.
   if (path === "/api/device/mileage") return wrap(req, env, false, async (who, u) => {
     aliasCheck(u);
@@ -1371,10 +1388,11 @@ export async function handleCompat(req, env, ctx, path) {
     const relay = await relayInfo(env, st);
     const still = await kvGet(env, "trk_stationary").catch(() => null);
     const alarmRows = rows.map((a) => ({ id: a.alarm_id, typeId: Number(a.type) || 0, desc: a.name, name: a.name, sendMs: a.alarm_ms, gpsMs: a.gps_ms, lat: a.lat, lon: a.lng, speed: 0, emergency: !!a.emergency }));
+    const engC = st ? await engineView(env, enforceFreshness(st, Date.now(), statusLimit(env))).catch(() => null) : null;
     const pos = st ? {
       ok: true, source: "iopgps", fetchedAt: new Date(st.at).toISOString(), name: unitName(env), lat: st.lat, lon: st.lng, speed: st.speed, heading: st.heading,
       positionMs: st.gpsMs || st.serverMs, positionTime: st.gpsMs ? new Date(st.gpsMs + 7 * 3600000).toISOString().slice(0, 19).replace("T", " ") : "",
-      isSos: emg.length > 0, alarmText: emg[0] ? emg[0].name : "", fuelCut: relay.cut, fuelCutSource: relay.source, acc: st.acc, online: st.online,
+      isSos: emg.length > 0, alarmText: emg[0] ? emg[0].name : "", fuelCut: relay.cut, fuelCutSource: relay.source, acc: st.acc, engineRunning: engC ? engC.engineRunning : false, engineSince: engC ? engC.engineSince : 0, engineLabel: engC ? engC.engineLabel : "", voltageV: st.voltageV ?? null, satellites: st.satellites ?? null, online: st.online,
       stationarySince: still && still.since || null, heartbeatMs: st.online === false ? (st.serverMs || 0) : st.at,
     } : null;
     if (path === "/alarms") return reply(env, req, { ok: true, fetchedAt: new Date().toISOString(), count: rows.length, rows: alarmRows });

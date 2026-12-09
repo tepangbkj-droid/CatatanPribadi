@@ -9,11 +9,13 @@ import { telegram, telegramConfig, railSnap, nearestStation } from "./geo.js";
 import { kvGet, kvSet } from "./index.js";
 import { familyFids } from "./iopgps.js";
 import { weatherAt, rainWarning } from "./bmkg.js";
+import { withEngine, trustedNear } from "./engine.js";
 
 const VEH = "vehicle_primary";
 const KM_PER_L = 47, FUEL_ALERT_KM = 180, SERVICE_ALERT_KM = 100;
 const NIGHT_FROM = 22, NIGHT_TO = 5;                   // jam WIB: auto-arming Mode Parkir
 const PARK_AFTER_MS = 3 * 60000, GUARD_RADIUS_M = 50, TOW_M = 50;
+const TOW_CONFIRM_GAP_MS = 35000, TOW_CAND_MAX_MS = 10 * 60000, TOW_JUMP_M = 1000, TOW_JUMP_S = 30, TOW_CONSISTENT_M = 300, MIN_SAT = 5;
 const wibHour = (ms) => new Date(ms + 7 * 3600000).getUTCHours();
 const wibMinute = (ms) => new Date(ms + 7 * 3600000).getUTCMinutes();
 const wibDate = (ms) => new Date(ms + 7 * 3600000).toISOString().slice(0, 10);
@@ -53,7 +55,7 @@ export async function getMaintenance(env) {
 export async function maintenanceTick(env, st) {
   if (!env.DB || !st || !st.online || !validLat(st.lat) || !validLng(st.lng)) return;
   const row = await getMaintenance(env), now = Date.now();
-  if (st.acc !== true) { if (row.last_lat != null) await env.DB.prepare("UPDATE vehicle_maintenance SET last_lat=NULL,last_lng=NULL WHERE id=?").bind(VEH).run(); return; }   // ACC OFF: putus rantai, derek tidak dihitung
+  if (st.engineRunning !== true) { if (row.last_lat != null) await env.DB.prepare("UPDATE vehicle_maintenance SET last_lat=NULL,last_lng=NULL WHERE id=?").bind(VEH).run(); return; }   // mesin mati (engine.js, bukan ACC mentah): putus rantai, derek tidak dihitung
   if (row.last_lat == null) { await env.DB.prepare("UPDATE vehicle_maintenance SET last_lat=?,last_lng=?,updated_at=? WHERE id=?").bind(st.lat, st.lng, now, VEH).run(); return; }
   const dKm = haversineM({ lat: row.last_lat, lng: row.last_lng }, { lat: st.lat, lng: st.lng }) / 1000;
   if (dKm > 5) { await env.DB.prepare("UPDATE vehicle_maintenance SET last_lat=?,last_lng=? WHERE id=?").bind(st.lat, st.lng, VEH).run(); return; }   // lompatan GPS / celah data: jangan dihitung
@@ -87,21 +89,45 @@ export async function maintenanceAction(env, action, value) {
 export async function guardTick(env, st) {
   if (!env.DB || !st || !st.online || !validLat(st.lat) || !validLng(st.lng)) return;
   const now = Date.now(), g = (await kvGet(env, "smart_guard").catch(() => null)) || {};
-  if (st.acc === true) { if (g.offSince || g.armed || g.anchor) await kvSet(env, "smart_guard", { offSince: 0, armed: false, anchor: null, towAt: g.towAt || 0, lowAt: g.lowAt || 0 }); return; }
+  // Mesin hidup = engineRunning (engine.js: ACC atau tegangan charging >= 13.4 V, histeresis 60 dtk), BUKAN `acc` mentah.
+  // Saat motor dipakai, titik parkir lama DIBUANG (dulu anchor tak pernah dibuang bila kabel ACC tak terbaca => alarm "bergeser ±19353 m").
+  if (st.engineRunning === true) { if (g.offSince || g.armed || g.anchor || g.towCand) await kvSet(env, "smart_guard", { offSince: 0, armed: false, anchor: null, towAt: g.towAt || 0, lowAt: g.lowAt || 0 }); return; }
   const n = { ...g }; if (!n.offSince) n.offSince = now;
+  // Anchor yang lebih tua dari saat mesin terakhir menyala = anchor basi (motor sudah dipakai sejak itu): buang, parkir ulang di posisi sekarang.
+  if (n.anchor && Number(st.engineSince) > (Number(n.anchor.at) || 0)) { n.armed = false; n.anchor = null; n.towCand = null; n.offSince = now; }
   const night = wibHour(now) >= NIGHT_FROM || wibHour(now) < NIGHT_TO;
-  // 1) auto-arming: malam 22:00-05:00 WIB, atau 3 menit setelah ACC OFF; titik parkir = anchor, geofence 50 m
+  // 1) auto-arming: malam 22:00-05:00 WIB, atau 3 menit setelah mesin mati; titik parkir = anchor BARU (posisi valid terbaru), geofence 50 m
   if (!n.armed && (night || now - n.offSince >= PARK_AFTER_MS)) {
-    n.armed = true; n.anchor = { lat: st.lat, lng: st.lng, at: now };
+    n.armed = true; n.anchor = { lat: st.lat, lng: st.lng, at: now }; n.towCand = null;
     await kvSet(env, "iop_parking", { on: true, auto: true, at: now, by: "smart_guard", lat: st.lat, lng: st.lng });                       // sinkron dengan Mode Parkir yang sudah ada
     await telegram(env, `🛡️ Smart Guard aktif (${night ? "mode malam" : "3 menit setelah mesin mati"}) • geofence ${GUARD_RADIUS_M} m`);
   }
-  // 2) towing / angkut paksa: ACC OFF tapi bergeser > 50 m dari anchor
-  if (n.armed && n.anchor && haversineM(n.anchor, st) > TOW_M && now - (n.towAt || 0) > 10 * 60000) {
-    n.towAt = now;
-    const d = Math.round(haversineM(n.anchor, st));
-    await alertAll(env, { sos: true, category: "SOS_SIREN", tag: "towing", alarmId: "TOW-" + now, title: "🚨 MOTOR DIANGKUT PAKSA?", body: `Mesin mati tetapi motor bergeser ±${d} m dari titik parkir. Segera cek!`, lat: st.lat, lng: st.lng });
-    await telegramLive(env, st.lat, st.lng);
+  // 2) towing / angkut paksa: mesin mati tetapi bergeser > 50 m dari anchor.
+  //    Syarat kirim: (a) sampel valid (satelit >= 5), (b) bukan lompatan tunggal (> 1000 m dalam < 30 dtk ditolak), (c) DUA titik valid berurutan
+  //    berjarak >= 35 dtk yang konsisten (<= 300 m satu sama lain), (d) tidak ada HP keluarga tepercaya mendampingi (<= 120 m).
+  if (n.armed && n.anchor) {
+    const gpsMs = Number(st.gpsMs) || Number(st.serverMs) || now, lp = n.lastPos;
+    const satOk = st.satellites === null || st.satellites === undefined || Number(st.satellites) >= MIN_SAT;
+    const jump = !!(lp && haversineM(lp, st) > TOW_JUMP_M && Math.abs(gpsMs - (Number(lp.gpsMs) || 0)) < TOW_JUMP_S * 1000);
+    if (satOk && !jump) {
+      const d = haversineM(n.anchor, st);
+      if (d > TOW_M) {
+        const tc = await trustedNear(env, st.lat, st.lng, now);
+        if (tc.ok) { n.anchor = { lat: st.lat, lng: st.lng, at: now, follow: tc.who }; n.towCand = null; }        // dibawa bareng HP keluarga = aman; titik parkir ikut pindah
+        else {
+          const c = n.towCand;
+          if (!c || now - c.at > TOW_CAND_MAX_MS) n.towCand = { at: now, gpsMs, lat: st.lat, lng: st.lng };
+          else if (gpsMs !== c.gpsMs && now - c.at >= TOW_CONFIRM_GAP_MS && haversineM(c, st) <= TOW_CONSISTENT_M && now - (n.towAt || 0) > 10 * 60000) {
+            n.towAt = now; n.towCand = null;
+            await kvSet(env, "smart_guard", { ...n, lastPos: { lat: st.lat, lng: st.lng, gpsMs } });                // simpan dulu: tick paralel tidak mengirim ganda
+            await alertAll(env, { sos: true, category: "SOS_SIREN", tag: "towing", alarmId: "TOW-" + now, title: "🚨 MOTOR DIANGKUT PAKSA?", body: `Mesin mati tetapi motor bergeser ±${Math.round(d)} m dari titik parkir. Segera cek!`, lat: st.lat, lng: st.lng });
+            await telegramLive(env, st.lat, st.lng);
+            n.lastPos = { lat: st.lat, lng: st.lng, gpsMs };
+          }
+        }
+      } else n.towCand = null;
+      if (!n.lastPos || n.lastPos.gpsMs !== gpsMs) n.lastPos = { lat: st.lat, lng: st.lng, gpsMs };
+    }
   }
   // 3) aki eksternal lemah saat mesin mati: peringatan + hemat polling (iopTick membaca kv smart_polling)
   const v = st.voltageV, low = Number(env.BATTERY_LOW_V) || 11.8;
@@ -228,7 +254,7 @@ export function watchdogEvaluate(prev, r, cfg) {
   return out;
 }
 export async function watchdogTick(env, st) {
-  if (!env.DB || !st || st.acc === true) return;
+  if (!env.DB || !st || st.engineRunning === true) return;           // mesin motor hidup (engine.js) = motor dipakai; bukan ACC mentah
   const now = Date.now(), cfg = watchdogCfg(env);
   const rows = ((await env.DB.prepare("SELECT fid,uid,name,lat,lng,accuracy,speed_kmh,last_seen_at FROM family_locations WHERE sharing=1 AND lat IS NOT NULL AND lng IS NOT NULL AND last_seen_at > ?").bind(now - 120000).all().catch(() => ({ results: [] }))).results) || [];
   const trk = (await kvGet(env, "smart_watch_trk").catch(() => null)) || {};
@@ -260,6 +286,7 @@ export async function watchdogTick(env, st) {
 /** Satu pintu untuk cron (entry.js). Semua dibungkus agar satu modul gagal tidak menjatuhkan yang lain. */
 export async function smartTick(env, st) {
   const run = (n, p) => p.catch((e) => console.error("smart", n, e && e.message));
+  st = await withEngine(env, st).catch(() => st);                 // cache lama (sebelum deploy) belum membawa engineRunning
   await Promise.all([run("maint", maintenanceTick(env, st)), run("guard", guardTick(env, st)), run("watch", watchdogTick(env, st)), run("brief", briefingTick(env))]);
   // Kunci Parkir Pintar (parkingLockTick) kini dijalankan iopTick (iopgps.js) tepat setelah posisi segar ditarik dari IOPGPS (v4.2.5).
 }
