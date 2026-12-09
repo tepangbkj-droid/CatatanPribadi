@@ -35,6 +35,7 @@
   var STOP_AFTER_MS = 180000;                    // pemutaran berhenti otomatis setelah 3 menit (hemat kuota Worker)
   var LS_LIST_KEY = 'cctv_list_v1';              // cache daftar titik dari Worker di localStorage
   var LS_TTL_MS = 2 * 60 * 60 * 1000;            // 2 jam
+  var DJKA_URL = 'djka-stations.json';          // 7 stasiun / 20 kamera peron DJKA Kemenhub (diproxy Worker: /api/djka/hls & /api/djka/snapshot)
   var STATIC_URL = 'cctv-data.json';              // dataset statis ~23 ribu titik (dibuat tools/build-cctv-data.py)
   // Host yang punya CORS publik & port standar: diputar LANGSUNG dari browser (hemat kuota Worker). Selain ini lewat Worker.
   var DIRECT_OK_HOSTS = ['cctvbadilag.my.id'];
@@ -101,7 +102,7 @@
   }
   function proxify(u) {
     if (!WORKER || typeof u !== 'string' || !u) return u;
-    if (u.indexOf(WORKER + '/api/proxy/cctv') === 0) return u;
+    if (u.indexOf(WORKER + '/api/proxy/cctv') === 0 || u.indexOf(WORKER + '/api/djka/') === 0) return u;       // rute DJKA sudah lewat Worker (cookie + Referer)
     if (u.indexOf('/api/proxy/cctv/') === 0) return WORKER + u;
     if (u.charAt(0) === '/') return WORKER + '/api/proxy/cctv?url=' + encodeURIComponent(u);
     if (!/^https?:\/\//i.test(u) || directOk(u)) return u;
@@ -113,7 +114,7 @@
   // Selalu lewat Worker (tanpa pengecualian DIRECT_OK_HOSTS), termasuk URL http:// dan path relatif.
   function forceProxy(u) {
     if (!WORKER || typeof u !== 'string' || !u) return u;
-    if (u.indexOf(WORKER + '/api/proxy/cctv') === 0) return u;
+    if (u.indexOf(WORKER + '/api/proxy/cctv') === 0 || u.indexOf(WORKER + '/api/djka/') === 0) return u;       // rute DJKA sudah lewat Worker (cookie + Referer)
     if (u.indexOf('/api/proxy/cctv/') === 0) return WORKER + u;
     if (u.charAt(0) === '/' || /^https?:\/\//i.test(u)) return WORKER + '/api/proxy/cctv?url=' + encodeURIComponent(u);
     return u;
@@ -127,7 +128,7 @@
       '.cpv-btn{display:flex;align-items:center;justify-content:center;gap:6px;min-width:44px;height:44px;padding:0 12px;border-radius:12px;border:2px solid transparent;background:rgba(255,255,255,.97);box-shadow:0 4px 14px rgba(0,0,0,.28);font:600 14px/1 system-ui,sans-serif;color:#1f2937;cursor:pointer}',
       '.cpv-btn[aria-pressed="true"]{border-color:#dc2626;background:#fee2e2;color:#7f1d1d}',
       '.cpv-ico{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:15px;box-shadow:0 2px 7px rgba(0,0,0,.4);border:2px solid #fff;background:#fff}',
-      '.cpv-ico.hls,.cpv-ico.image,.cpv-ico.video,.cpv-ico.iframe,.cpv-ico.auto{background:#fee2e2;border-color:#dc2626}.cpv-ico.off{background:#e5e7eb;border-color:#9ca3af;opacity:.7;filter:grayscale(1)}',
+      '.cpv-ico.djka{background:#dbeafe;border-color:#1d4ed8}.cpv-badge-djka{display:inline-block;margin:2px 0 4px;padding:2px 8px;border-radius:999px;background:#1d4ed8;color:#fff;font-size:11px;font-weight:700}.cpv-ico.hls,.cpv-ico.image,.cpv-ico.video,.cpv-ico.iframe,.cpv-ico.auto{background:#fee2e2;border-color:#dc2626}.cpv-ico.off{background:#e5e7eb;border-color:#9ca3af;opacity:.7;filter:grayscale(1)}',
       '.cpv-cl{display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(220,38,38,.9);color:#fff;font:700 12px system-ui,sans-serif;border:3px solid rgba(255,255,255,.95);box-shadow:0 2px 8px rgba(0,0,0,.45)}',
       '.cpv-stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}',
       '.cpv-idle{display:flex;flex-direction:column;align-items:center;gap:10px;padding:22px 12px;text-align:center;font-size:12px;line-height:1.4;color:#475569;background:#f1f5f9;border-radius:12px}.cpv-msg small{white-space:pre-line;word-break:break-word}.cpv-warn{font-size:11px;color:#92400e;background:#fef3c7;border-radius:8px;padding:6px 8px;margin-top:6px}.cpv-ico.windy{background:#e0f2fe;border-color:#0284c7}.cpv-ico.portal{background:#f1f5f9;border-color:#64748b}',
@@ -352,6 +353,7 @@
     closePlayer();
     box.innerHTML = '';
     box.appendChild(el('div', 'cpv-title', esc(cam.title)));
+    if (cam.djka) box.appendChild(el('div', '', '<span class="cpv-badge-djka">🚆 Stasiun DJKA</span>'));
     box.appendChild(el('div', 'cpv-sub', esc([cam.provider, cam.region].filter(Boolean).join(' • ')) + (cam.approx ? ' • lokasi perkiraan' : '')));
     if (global.TravelCtx && global.TravelCtx.fresh && global.TravelCtx.fresh.camBadge) { var fb = el('div', 'cpv-sub'); fb.innerHTML = global.TravelCtx.fresh.camBadge(cam); box.appendChild(fb); }
     var disposers = [], cleaned = false, stage = null, stopT = null, idle = null, starter = null, rowHolder = null;
@@ -460,6 +462,23 @@
       approx: !!(f & 1), needsHeaders: !!(f & 2), status: st === '1' ? 'offline' : st === '0' ? 'live' : '', note: d.n[i] >= 0 ? S[d.n[i]] : ''
     };
   }
+  // Stasiun DJKA -> objek kamera yang sama bentuknya dengan dataset statis (peta, CCTV sekitar, CCTV di sepanjang rute memakai satu daftar).
+  // URL stream dihitung saat dipakai (getter) karena alamat Worker baru diketahui setelah attach().
+  function djkaCams(stations) {
+    var out = [];
+    (stations || []).forEach(function (s) {
+      ((s && s.cameras) || []).forEach(function (c) {
+        if (!c || !c.id || typeof c.lat !== 'number' || typeof c.lng !== 'number') return;
+        var cam = { relPath: '', id: 'djka:' + c.id, title: s.name + ' — ' + c.name, lat: c.lat, lng: c.lng, sourceType: 'hls', djka: true, djkaId: c.id, stationCode: s.code || '',
+          embedUrl: null, portalUrl: 'https://cctv-stasiun.kemenhub.go.id/stream.html?src=' + encodeURIComponent(c.id), provider: 'Stasiun DJKA', region: s.name, approx: false, needsHeaders: false, status: '', note: '' };
+        Object.defineProperty(cam, 'streamUrl', { enumerable: true, get: function () { return WORKER ? WORKER + '/api/djka/hls?src=' + encodeURIComponent(c.id) : ''; } });
+        Object.defineProperty(cam, 'streamUrls', { enumerable: true, get: function () { var u = this.streamUrl; return u ? [u] : []; } });
+        Object.defineProperty(cam, 'snapshotUrl', { enumerable: true, get: function () { return WORKER ? WORKER + '/api/djka/snapshot?src=' + encodeURIComponent(c.id) : ''; } });
+        out.push(cam);
+      });
+    });
+    return out;
+  }
   function expandStatic(d) {
     var n = d.count, out = new Array(n);
     for (var i = 0; i < n; i++) out[i] = expandOne(d, i);
@@ -468,14 +487,15 @@
   function fetchStatic(url) {
     if (stat.cams) return Promise.resolve(stat.cams);
     if (stat.promise) return stat.promise;
+    var pd = fetch(DJKA_URL).then(function (r) { return r.ok ? r.json() : []; }).catch(function () { return []; });      // DJKA opsional: gagal = tetap tampil dataset utama
     stat.promise = fetch(url).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function (d) { stat.db = d; stat.cams = expandStatic(d); stat.promise = null; return stat.cams; })
+      .then(function (d) { return pd.then(function (dj) { stat.db = d; stat.cams = expandStatic(d).concat(djkaCams(Array.isArray(dj) ? dj : [])); stat.promise = null; return stat.cams; }); })
       .catch(function (e) { stat.promise = null; throw e; });
     return stat.promise;
   }
 
   /* ---------- marker & layer (clustering sederhana per sel grid + hanya yang terlihat di layar) ---------- */
-  var EMO = { hls: '🔴', windy: '🌐', portal: '🔗', image: '📷', video: '🎞️', iframe: '▶️', auto: '📹' };
+  var EMO = { djka: '🚆', hls: '🔴', windy: '🌐', portal: '🔗', image: '📷', video: '🎞️', iframe: '▶️', auto: '📹' };
   var iconCache = {};
   function icon(type, off) {
     var key = type + (off ? '!' : '');
@@ -489,7 +509,7 @@
 
   function makeMarker(cam) {
     var box = el('div', 'cpv-box');
-    var m = L.marker([cam.lat, cam.lng], { icon: icon(cam.sourceType, cam.status === 'offline'), keyboard: true, title: cam.title, alt: 'CCTV ' + cam.title, riseOnHover: true });
+    var m = L.marker([cam.lat, cam.lng], { icon: icon(cam.djka ? 'djka' : cam.sourceType, cam.status === 'offline'), keyboard: true, title: cam.title, alt: 'CCTV ' + cam.title, riseOnHover: true });
     m.bindPopup(box, { className: 'cpv-pop', maxWidth: 340, autoPanPadding: [20, 70] });
     var handle = null;
     m.on('popupopen', function () { handle = mount(cam, box); });
