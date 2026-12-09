@@ -6,9 +6,9 @@
 // Mode Parkir/Kunci Parkir menyala saat motor dipakai, dan titik parkir lama tak pernah dibuang.
 //
 // Aturan (engineEval, murni & mudah diuji):
-//   ON  : acc === true  ATAU  (tegangan >= 13.4 V pada telemetri segar, umur <= 90 dtk)
-//   OFF : tetap ON sampai (acc !== true DAN tegangan < 12.9 V / tak terbaca) bertahan >= 60 dtk (histeresis; tahan idle & Stop&Start System).
-//         Tegangan 12.9-13.4 V = pita tahan (tidak menyalakan, tidak mematikan).
+//   ON  : acc === true  ATAU  (tegangan >= 13.2 V pada telemetri segar, umur <= 90 dtk)
+//   OFF : tetap ON sampai (acc !== true DAN tegangan < 12.8 V / tak terbaca) bertahan >= 60 dtk (histeresis; tahan idle & Stop&Start System).
+//         Tegangan 12.8-13.2 V = pita tahan (tidak menyalakan, tidak mematikan).
 //   Telemetri basi (> 180 dtk) / offline: TIDAK menebak. Status ON terakhir ditahan; bila tak ada telemetri valid > 15 menit, sesi ditutup
 //         (alasan stale_timeout) agar tidak menggantung selamanya. Posisi HP tidak pernah dipakai untuk menebak mesin.
 //   Nilai ACC asli tidak dipalsukan: `acc` tetap apa adanya; UI memakai engineLabel (mis. "ACC Mati · Charging 14.1 V").
@@ -18,7 +18,7 @@
 import { validLat, validLng, haversineM } from "./security.js";
 import { kvGet, kvSet } from "./index.js";
 
-export const ENGINE_ON_V = 13.4, ENGINE_OFF_V = 12.9, ON_MAX_AGE_S = 90, VALID_MAX_AGE_S = 180, OFF_HOLD_MS = 60000, STALE_CLOSE_MS = 15 * 60000;
+export const ENGINE_ON_V = 13.2, ENGINE_OFF_V = 12.8, ON_MAX_AGE_S = 90, VALID_MAX_AGE_S = 180, OFF_HOLD_MS = 60000, STALE_CLOSE_MS = 15 * 60000;
 const KEY = "iop_engine";
 
 /** Murni. prev = state tersimpan; st = status GS10G (online, acc, voltageV, ageSec, lastSeenMs). */

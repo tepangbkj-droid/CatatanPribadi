@@ -29,7 +29,7 @@ import { engineTick, engineView } from "./engine.js";
 import { getLock, setLock, parkingLockTick } from "./parkinglock.js";
 import { captureTick, pruneCaptures, getCaptureStatus, setCaptureMode, CAPTURE_MODES } from "./cctv.js";   // v4.2.10 Geofence-Triggered CCTV Capture
 import { bioStatus, bioRegisterOptions, bioRegisterVerify, bioChallenge, bioDelete, bioVerifyAssertion } from "./biometric.js";
-import { rangeFromParams, dayStartMs, distM, parsePortalTrack, mergePoints, summarize, downsample, logTrackPoint, dbPoints, kmFromDb, dailyKm, pruneTrack, rideTransition, rideLive, listTrips, tripTotals } from "./track.js";
+import { rangeFromParams, dayStartMs, distM, parsePortalTrack, mergePoints, summarize, downsample, logTrackPoint, dbPoints, kmFromDb, dailyKm, pruneTrack, rideTransition, rideLive, tripTick, listTrips, tripTotals } from "./track.js";
 
 const ALLOWED_HOST = "www.iopgps.com";           // anti-SSRF: hanya host ini
 const UA = "okhttp/4.12.0";                      // sama dengan aplikasi Android resmi IOPGPS
@@ -423,6 +423,11 @@ export async function refreshState(env, force) {
       if (!d) throw fail(502, "perangkat dengan IMEI ini tidak ada di daftar portal", "iop_device_missing");
       const { _raw, ...safe } = d;
       const state = { ...enforceFreshness(safe, Date.now(), statusLimit(env)), at: Date.now() };
+      // Guard paket tidak berurutan: waktu GPS asli lebih lama dari yang sudah kita punya => posisi/kecepatan lama dibuang (marker tidak melompat mundur).
+      const prevS = memState || (await kvGet(env, "iop_state").catch(() => null));
+      if (prevS && Number(prevS.gpsMs) > 0 && Number(state.gpsMs) > 0 && state.gpsMs < prevS.gpsMs && validLat(prevS.lat)) {
+        Object.assign(state, { lat: prevS.lat, lng: prevS.lng, speed: prevS.speed, heading: prevS.heading, gpsMs: prevS.gpsMs, satellites: prevS.satellites ?? state.satellites, outOfOrder: true });
+      }
       if (Date.now() - rawAt > 600000) {              // contoh respons (diagnosis) cukup tiap 10 menit
         rawAt = Date.now();
         try { await kvSet(env, "iopgps_raw", { at: Date.now(), device: JSON.stringify(_raw).slice(0, 6000).replace(/("(?:token|password|pwd|secret)[^"]*"\s*:\s*)"[^"]*"/gi, '$1"***"') }); } catch (e) { /* abaikan */ }
@@ -438,6 +443,7 @@ export async function refreshState(env, force) {
         const t = state.gpsMs || state.serverMs || Date.now();
         try { await env.DB.prepare("INSERT OR IGNORE INTO positions(t,lat,lon,speed,heading,up) VALUES(?,?,?,?,?,?)").bind(t, state.lat, state.lng, state.speed, state.heading, Date.now()).run(); } catch (e) { /* riwayat opsional */ }
         try { await logTrackPoint(env, state); } catch (e) { console.error("iop logTrackPoint", e && e.message); }      // device_track_logs: + ACC, satelit, GSM (riwayat harian & playback)
+        if (state.engineRunning === true && !state.outOfOrder) await tripTick(env, state).catch((e) => console.error("iop tripTick", e && e.message));   // km sesi aktif ke D1 (maks 1x/30 dtk)
       }
       await edgePut(STATE_CACHE_URL, state, STATE_TTL / 1000);
       return state;
@@ -822,6 +828,7 @@ function runCctvCapture(env, st) {
 
 // ---------- cron ----------
 export async function iopTick(env) {
+  const t0 = Date.now();
   if (!env.DB || !(await iopConfigured(env))) return;
   const h = await kvGet(env, "iopgps_health");
   if (h && h.ok === false) {                                                   // sesi mati: jangan menghantam portal tiap menit
@@ -851,6 +858,19 @@ export async function iopTick(env) {
   if (new Date().getUTCMinutes() % 5 === 0) await readMileage(env, true).catch(() => {});
   if (new Date().getUTCMinutes() === 7) { await pruneNearClips(env).catch(() => {}); await env.DB.prepare("DELETE FROM processed_alarms WHERE created_at < ?").bind(Date.now() - 120 * 86400000).run().catch(() => {}); await pruneTrack(env, 180); await pruneCaptures(env); }   // log + klip CCTV > 7 hari
   if (capP) await capP;
+  if (tickState && tickState.engineRunning === true) await rideBurst(env, t0);
+}
+// Cron minimum 1 menit. Saat berkendara, sisa menit diisi polling IOPGPS tiap ~15 dtk (RIDE_BURST_ROUNDS, bawaan 3 putaran; 0 = nonaktif).
+// Hanya aktif saat mesin hidup, sehingga motor parkir tidak menambah pemakaian kuota. Berhenti sendiri bila mesin mati / portal gagal / mendekati 55 dtk.
+async function rideBurst(env, t0) {
+  const rounds = Math.max(0, Math.min(3, env.RIDE_BURST_ROUNDS === undefined ? 3 : Number(env.RIDE_BURST_ROUNDS) || 0));
+  const gap = Math.max(10, Math.min(20, Number(env.RIDE_BURST_SEC) || 15)) * 1000;
+  for (let i = 0; i < rounds; i++) {
+    if (Date.now() - t0 + gap > 55000) break;
+    await new Promise((r) => setTimeout(r, gap));
+    const s = await refreshState(env, true).catch(() => null);
+    if (!s || s.engineRunning !== true) break;
+  }
 }
 
 // ---------- status eksekusi perintah (Cut-Off / Restore) ----------
@@ -1396,6 +1416,8 @@ export async function handleCompat(req, env, ctx, path) {
       positionMs: st.gpsMs || st.serverMs, positionTime: st.gpsMs ? new Date(st.gpsMs + 7 * 3600000).toISOString().slice(0, 19).replace("T", " ") : "",
       isSos: emg.length > 0, alarmText: emg[0] ? emg[0].name : "", fuelCut: relay.cut, fuelCutSource: relay.source, acc: st.acc, engineRunning: engC ? engC.engineRunning : false, engineSince: engC ? engC.engineSince : 0, engineLabel: engC ? engC.engineLabel : "", voltageV: st.voltageV ?? null, satellites: st.satellites ?? null, online: st.online,
       stationarySince: still && still.since || null, heartbeatMs: st.online === false ? (st.serverMs || 0) : st.at,
+      gpsAgeSec: Math.max(0, Math.round((Date.now() - (st.gpsMs || st.serverMs || st.at || Date.now())) / 1000)),    // umur data dari waktu GPS asli perangkat
+      trip: engC && engC.engineRunning ? await rideLive(env, Date.now()).catch(() => null) : null,                      // sesi aktif: distKm, maxKmh, avgKmh, durationSec
     } : null;
     if (path === "/alarms") return reply(env, req, { ok: true, fetchedAt: new Date().toISOString(), count: rows.length, rows: alarmRows });
     if (path === "/pos") return pos ? reply(env, req, pos) : reply(env, req, { ok: false, step: "iopgps", error: posErr ? safeMsg(posErr, who.role === "owner") : "belum ada data" }, 502);

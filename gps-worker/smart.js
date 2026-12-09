@@ -89,7 +89,7 @@ export async function maintenanceAction(env, action, value) {
 export async function guardTick(env, st) {
   if (!env.DB || !st || !st.online || !validLat(st.lat) || !validLng(st.lng)) return;
   const now = Date.now(), g = (await kvGet(env, "smart_guard").catch(() => null)) || {};
-  // Mesin hidup = engineRunning (engine.js: ACC atau tegangan charging >= 13.4 V, histeresis 60 dtk), BUKAN `acc` mentah.
+  // Mesin hidup = engineRunning (engine.js: ACC atau tegangan charging >= 13.2 V, histeresis 60 dtk), BUKAN `acc` mentah.
   // Saat motor dipakai, titik parkir lama DIBUANG (dulu anchor tak pernah dibuang bila kabel ACC tak terbaca => alarm "bergeser ±19353 m").
   if (st.engineRunning === true) { if (g.offSince || g.armed || g.anchor || g.towCand) await kvSet(env, "smart_guard", { offSince: 0, armed: false, anchor: null, towAt: g.towAt || 0, lowAt: g.lowAt || 0 }); return; }
   const n = { ...g }; if (!n.offSince) n.offSince = now;

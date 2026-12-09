@@ -1,0 +1,272 @@
+[
+  {
+    "slug": "manggarai",
+    "name": "Stasiun Manggarai",
+    "code": "MRI",
+    "lat": -6.2099,
+    "lng": 106.8502,
+    "radius_m": 180,
+    "cameras": [
+      {
+        "id": "Manggarai-102",
+        "name": "Peron 1–2 (Jalur Bogor/Cikarang Bawah)",
+        "lat": -6.20972,
+        "lng": 106.84995,
+        "heading": 175,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Manggarai-102",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Manggarai-102",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Manggarai-102"
+      },
+      {
+        "id": "Manggarai-302",
+        "name": "Peron 3–4 (Jalur Cikarang/KA Bandara)",
+        "lat": -6.20985,
+        "lng": 106.85012,
+        "heading": 175,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Manggarai-302",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Manggarai-302",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Manggarai-302"
+      },
+      {
+        "id": "Manggarai-402",
+        "name": "Peron 9–10 (Layang Bogor Line)",
+        "lat": -6.20998,
+        "lng": 106.85032,
+        "heading": 355,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Manggarai-402",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Manggarai-402",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Manggarai-402"
+      },
+      {
+        "id": "Manggarai-802",
+        "name": "Peron 11–12 (Layang Jakarta Kota)",
+        "lat": -6.21012,
+        "lng": 106.85050,
+        "heading": 355,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Manggarai-802",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Manggarai-802",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Manggarai-802"
+      }
+    ]
+  },
+  {
+    "slug": "tanah-abang",
+    "name": "Stasiun Tanah Abang",
+    "code": "THB",
+    "lat": -6.1856,
+    "lng": 106.8108,
+    "radius_m": 160,
+    "cameras": [
+      {
+        "id": "Tanah-Abang-102",
+        "name": "Peron 2–3 (Jalur Serpong/Rangkasbitung)",
+        "lat": -6.18548,
+        "lng": 106.81068,
+        "heading": 220,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Tanah-Abang-102",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Tanah-Abang-102",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Tanah-Abang-102"
+      },
+      {
+        "id": "Tanah-Abang-202",
+        "name": "Peron 5–6 (Jalur Cikarang/Manggarai)",
+        "lat": -6.18574,
+        "lng": 106.81095,
+        "heading": 40,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Tanah-Abang-202",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Tanah-Abang-202",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Tanah-Abang-202"
+      }
+    ]
+  },
+  {
+    "slug": "jakarta-kota",
+    "name": "Stasiun Jakarta Kota",
+    "code": "JAKK",
+    "lat": -6.1376,
+    "lng": 106.8146,
+    "radius_m": 170,
+    "cameras": [
+      {
+        "id": "Jakarta-Kota-802",
+        "name": "Peron 1–3 (Sisi Barat / Kota Tua)",
+        "lat": -6.13745,
+        "lng": 106.81432,
+        "heading": 170,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Jakarta-Kota-802",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Jakarta-Kota-802",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Jakarta-Kota-802"
+      },
+      {
+        "id": "Jakarta-Kota-402",
+        "name": "Peron 4–6 (Tengah Barat)",
+        "lat": -6.13755,
+        "lng": 106.81450,
+        "heading": 170,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Jakarta-Kota-402",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Jakarta-Kota-402",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Jakarta-Kota-402"
+      },
+      {
+        "id": "Jakarta-Kota-502",
+        "name": "Peron 7–9 (Tengah Timur)",
+        "lat": -6.13765,
+        "lng": 106.81468,
+        "heading": 170,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Jakarta-Kota-502",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Jakarta-Kota-502",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Jakarta-Kota-502"
+      },
+      {
+        "id": "Jakarta-Kota-602",
+        "name": "Peron 10–12 (Sisi Timur / Bogor Line)",
+        "lat": -6.13775,
+        "lng": 106.81486,
+        "heading": 170,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Jakarta-Kota-602",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Jakarta-Kota-602",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Jakarta-Kota-602"
+      }
+    ]
+  },
+  {
+    "slug": "jatinegara",
+    "name": "Stasiun Jatinegara",
+    "code": "JNG",
+    "lat": -6.2152,
+    "lng": 106.8703,
+    "radius_m": 160,
+    "cameras": [
+      {
+        "id": "Jatinegara-302",
+        "name": "Peron 1–2 (Arah Manggarai / Pasar Senen)",
+        "lat": -6.21506,
+        "lng": 106.87008,
+        "heading": 265,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Jatinegara-302",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Jatinegara-302",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Jatinegara-302"
+      },
+      {
+        "id": "Jatinegara-602",
+        "name": "Peron 3–4 (Jalur KRL Cikarang)",
+        "lat": -6.21520,
+        "lng": 106.87030,
+        "heading": 85,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Jatinegara-602",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Jatinegara-602",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Jatinegara-602"
+      },
+      {
+        "id": "Jatinegara-702",
+        "name": "Peron 5–6 (Jalur Jarak Jauh / Timur)",
+        "lat": -6.21534,
+        "lng": 106.87052,
+        "heading": 85,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Jatinegara-702",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Jatinegara-702",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Jatinegara-702"
+      }
+    ]
+  },
+  {
+    "slug": "bekasi",
+    "name": "Stasiun Bekasi",
+    "code": "BKS",
+    "lat": -6.2363,
+    "lng": 106.9994,
+    "radius_m": 160,
+    "cameras": [
+      {
+        "id": "Bekasi-302",
+        "name": "Peron Utama KRL (Sisi Barat)",
+        "lat": -6.23625,
+        "lng": 106.99915,
+        "heading": 260,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Bekasi-302",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Bekasi-302",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Bekasi-302"
+      },
+      {
+        "id": "Bekasi-402",
+        "name": "Jalur Rel & Peron (Sisi Timur)",
+        "lat": -6.23635,
+        "lng": 106.99965,
+        "heading": 80,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Bekasi-402",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Bekasi-402",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Bekasi-402"
+      }
+    ]
+  },
+  {
+    "slug": "gambir",
+    "name": "Stasiun Gambir",
+    "code": "GMR",
+    "lat": -6.1767,
+    "lng": 106.8306,
+    "radius_m": 160,
+    "cameras": [
+      {
+        "id": "Peron 1/2",
+        "name": "Peron 1/2 (Sisi Barat / Monas)",
+        "lat": -6.17670,
+        "lng": 106.83042,
+        "heading": 180,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Peron%201%2F2",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Peron%201%2F2",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Peron%201%2F2"
+      },
+      {
+        "id": "Peron 3/4",
+        "name": "Peron 3/4 (Tengah)",
+        "lat": -6.17670,
+        "lng": 106.83060,
+        "heading": 180,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Peron%203%2F4",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Peron%203%2F4",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Peron%203%2F4"
+      },
+      {
+        "id": "Peron 5/6",
+        "name": "Peron 5/6 (Sisi Timur)",
+        "lat": -6.17670,
+        "lng": 106.83078,
+        "heading": 0,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Peron%205%2F6",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Peron%205%2F6",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Peron%205%2F6"
+      }
+    ]
+  },
+  {
+    "slug": "cikampek",
+    "name": "Stasiun Cikampek",
+    "code": "CKP",
+    "lat": -6.4055,
+    "lng": 107.4586,
+    "radius_m": 160,
+    "cameras": [
+      {
+        "id": "Cikampek-302",
+        "name": "Peron Utama (Sisi Barat)",
+        "lat": -6.40545,
+        "lng": 107.45840,
+        "heading": 265,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Cikampek-302",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Cikampek-302",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Cikampek-302"
+      },
+      {
+        "id": "Cikampek-102",
+        "name": "Percabangan Rel Bandung/Cirebon (Sisi Timur)",
+        "lat": -6.40555,
+        "lng": 107.45880,
+        "heading": 85,
+        "hls_url": "https://cctv-stasiun.kemenhub.go.id/api/stream.m3u8?src=Cikampek-102",
+        "snapshot_url": "https://cctv-stasiun.kemenhub.go.id/api/frame.jpeg?src=Cikampek-102",
+        "ws_url": "wss://cctv-stasiun.kemenhub.go.id/api/ws?src=Cikampek-102"
+      }
+    ]
+  }
+]

@@ -138,3 +138,7 @@ CREATE TABLE IF NOT EXISTS sos_dispatch_log (alarm_id TEXT PRIMARY KEY, source T
 CREATE INDEX IF NOT EXISTS idx_sos_dispatch_at ON sos_dispatch_log(at);
 CREATE TABLE IF NOT EXISTS parking_lock_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, dist_m REAL NOT NULL, lat REAL, lng REAL, seq INTEGER NOT NULL DEFAULT 1, push_web INTEGER NOT NULL DEFAULT 0, push_fcm INTEGER NOT NULL DEFAULT 0, telegram_ok INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_parking_lock_events_at ON parking_lock_events(at);
+
+-- Migrasi 0015 (sinkron odometer/trip real-time)
+CREATE TABLE IF NOT EXISTS vehicle_trip_live (trip_id TEXT PRIMARY KEY, avg_kmh REAL NOT NULL DEFAULT 0, last_gps_ms INTEGER NOT NULL DEFAULT 0, last_lat REAL, last_lng REAL, updated_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_vehicle_trip_live_upd ON vehicle_trip_live(updated_at);

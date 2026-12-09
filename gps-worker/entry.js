@@ -45,6 +45,7 @@
 import base from "./index.js";
 import { handleTrafficTile, handleTrafficStatus, handleCorridorCheck } from "./traffic.js";
 import { handleSnapRoads } from "./snap.js";
+import { handleDjka } from "./djka.js";
 import { handleTelegramWebhook, handleTelegramSetup } from "./telegram.js";
 import { withFirebaseEnv, fcmDiagnose, serviceAccount } from "./fcm.js";
 import { handleIop, handleCompat, iopTick, iopPrimary } from "./iopgps.js";
@@ -580,6 +581,7 @@ export default {
       try { return await handleHealth(req, env, ctx); }
       catch (e) { return jsonRes({ ok: false, error: "health gagal: " + String((e && e.message) || e).slice(0, 80) }, 500, env, req); }
     }
+    if (path === "/api/djka/hls" || path === "/api/djka/snapshot") return handleDjka(req, env, ctx, { jsonRes, appCheck });    // CCTV Stasiun DJKA: relay cookie WAF + Referer
     const isProxy = path === "/api/proxy-cctv" || path === "/api/proxy/cctv" || path.startsWith("/api/proxy/cctv/");
     if (isProxy || path === "/api/cctv-points") {
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(env, req) });
