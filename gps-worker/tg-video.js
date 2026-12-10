@@ -31,3 +31,29 @@ export async function sendClipVideo(cfg, bytes, baseName, caption, opts) {
   const sent = rs.filter(Boolean).length;
   return { ok: sent > 0, sent, asVideo };
 }
+
+// Cadangan bila klip tidak bisa dibuat (kamera tanpa HLS publik / WAF menolak): 1-10 snapshot berurutan sebagai album (sendMediaGroup) atau satu foto.
+// frames = [Uint8Array JPEG]. Mengembalikan { ok, sent }.
+export async function sendPhotoBurst(cfg, frames, caption, opts) {
+  opts = opts || {};
+  frames = (frames || []).filter((f) => f && f.length).slice(0, 10);
+  if (!cfg || !cfg.token || !cfg.ids || !cfg.ids.length || !frames.length) return { ok: false, sent: 0 };
+  const post = async (id) => {
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 15000);
+    try {
+      const fd = new FormData(); fd.append("chat_id", String(id));
+      let method = "sendPhoto";
+      if (frames.length === 1) { fd.append("caption", String(caption).slice(0, 1000)); if (opts.html) fd.append("parse_mode", "HTML"); fd.append("photo", new Blob([frames[0]], { type: "image/jpeg" }), "frame.jpg"); }
+      else {
+        method = "sendMediaGroup";
+        fd.append("media", JSON.stringify(frames.map((_, i) => ({ type: "photo", media: "attach://p" + i, ...(i === 0 ? { caption: String(caption).slice(0, 1000), ...(opts.html ? { parse_mode: "HTML" } : {}) } : {}) }))));
+        frames.forEach((f, i) => fd.append("p" + i, new Blob([f], { type: "image/jpeg" }), "p" + i + ".jpg"));
+      }
+      const r = await fetch(`https://api.telegram.org/bot${cfg.token}/${method}`, { method: "POST", body: fd, signal: ctl.signal });
+      if (!r.ok) console.error("telegram", method, r.status);
+      return r.ok;
+    } catch (e) { console.error("telegram photoBurst", e && e.name); return false; } finally { clearTimeout(to); }
+  };
+  const rs = await Promise.all(cfg.ids.map(post)), sent = rs.filter(Boolean).length;
+  return { ok: sent > 0, sent };
+}

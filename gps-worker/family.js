@@ -140,7 +140,14 @@ export function handleFamilyLocation(req, env, ctx) {
       at = Math.min(c, now); replay = true;
     }
     const places = await placesFor(env, who.fid);
-    const poor = acc > POOR_ACC && row && isNum(row.lat);                      // akurasi buruk: hanya heartbeat, posisi lama dipertahankan
+    // akurasi buruk: hanya heartbeat, posisi lama dipertahankan. Tambahan: sinyal kasar (> 45 m) tepat setelah fix bagus (<= 25 m, < 5 menit),
+    // dan GPS spike (> 140 km/jam, atau > 400 m dalam < 5 dtk dari fix terakhir) ditahan; fix terakhir yang sudah > 5 menit / 2 menit tidak lagi menahan.
+    let poor = acc > POOR_ACC && row && isNum(row.lat);
+    if (!poor && row && isNum(row.lat) && row.fix_at && !replay) {
+      const age = at - row.fix_at;
+      if (age > 0 && age < 300000 && acc > 45 && row.accuracy > 0 && row.accuracy <= 25) poor = true;
+      else if (age > 0 && age < 120000) { const dd = haversineM({ lat: row.lat, lng: row.lng }, { lat, lng }); if (dd > 50 && (dd / (age / 1000) * 3.6 > 140 || (age < 5000 && dd > 400))) poor = true; }
+    }
     const p = poor ? { lat: row.lat, lng: row.lng, acc: row.accuracy || 0, speed: 0 } : { lat, lng, acc, speed };
     const a = poor ? { still: isNum(row.still_lat) ? { lat: row.still_lat, lng: row.still_lng } : { lat: row.lat, lng: row.lng }, stayAt: row.stay_started_at || now, awayN: row.away_n || 0, movedAt: row.moved_at || 0, moving: false, place: row.place_id ? { id: row.place_id, name: row.place_name } : null }
       : advance(row, p, at, places);

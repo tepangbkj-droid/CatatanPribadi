@@ -8,7 +8,8 @@ const M = await loadSet({
   "fcm.mjs": `export const fcmReady=()=>false; export const broadcast=async()=>({})`,
   "iopgps.mjs": `export const familyFids=async()=>[]`, "bmkg.mjs": `export const weatherAt=async()=>null; export const rainWarning=()=>null`,
   "engine.mjs": `export const withEngine=async(e,s)=>s; export const trustedNear=async()=>globalThis.__trusted||{ok:false}`,
-  "smart.mjs": ["gps-worker/smart.js", [['"./security.js"', '"./security.mjs"'], ['"./index.js"', '"./index.mjs"'], ['"./geo.js"', '"./geo.mjs"'], ['"./fcm.js"', '"./fcm.mjs"'], ['"./iopgps.js"', '"./iopgps.mjs"'], ['"./bmkg.js"', '"./bmkg.mjs"'], ['"./engine.js"', '"./engine.mjs"']]],
+  "track.mjs": `export async function tripTotals(){return null}`, "theftguard.mjs": `export async function theftGuardTick(){}`,
+  "smart.mjs": ["gps-worker/smart.js", [['"./track.js"', '"./track.mjs"'], ['"./theftguard.js"', '"./theftguard.mjs"'], ['"./security.js"', '"./security.mjs"'], ['"./index.js"', '"./index.mjs"'], ['"./geo.js"', '"./geo.mjs"'], ['"./fcm.js"', '"./fcm.mjs"'], ['"./iopgps.js"', '"./iopgps.mjs"'], ['"./bmkg.js"', '"./bmkg.mjs"'], ['"./engine.js"', '"./engine.mjs"']]],
 }, "smart.mjs");
 const env = { DB: {} }, kv = globalThis.__kv, realNow = Date.now; let clock = 1_800_000_000_000; Date.now = () => clock;
 const base = { lat: -6.187719, lng: 106.873627 };

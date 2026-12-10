@@ -349,7 +349,25 @@
   // Isi popup: dipanggil saat popup DIBUKA. Mengembalikan fungsi pembersih.
   // Hemat kuota Worker: pemutar dihancurkan (hls.destroy + video.src dikosongkan) saat popup ditutup, pindah kamera,
   // aplikasi/tab masuk latar belakang, atau setelah 3 menit; setelah itu penonton menekan "Putar Ulang / Lanjut".
+  // Stasiun DJKA: pratinjau ringan (frame.jpeg, diperbarui tiap 5 dtk) lebih dulu; playlist .m3u8 baru dimuat setelah tombol "Putar video" (hemat kuota Worker).
   function mount(cam, box) {
+    if (!cam.djka || cam._play) return mountCore(cam, box);
+    closePlayer(); box.innerHTML = '';
+    box.appendChild(el('div', 'cpv-title', esc(cam.title)));
+    box.appendChild(el('div', '', '<span class="cpv-badge-djka">🚆 Stasiun DJKA</span>'));
+    var stage = el('div', 'cpv-stage'), img = el('img'), note = el('div', 'cpv-sub', ''), timer = null;
+    img.alt = 'Pratinjau ' + cam.title; img.style.cssText = 'width:100%;border-radius:10px;min-height:110px;background:#0f172a;display:block';
+    stage.appendChild(img); box.appendChild(stage); box.appendChild(note);
+    var self = { inner: null, destroy: function () { clearInterval(timer); cam._play = false; try { img.onload = img.onerror = null; img.removeAttribute('src'); } catch (e) {} var i = self.inner; self.inner = null; if (i) { try { i.destroy(); } catch (e) {} } } };
+    function load() { if (cam.snapshotUrl) img.src = cam.snapshotUrl + '&t=' + Date.now(); }
+    img.onload = function () { note.textContent = 'Pratinjau snapshot • ' + new Date().toLocaleTimeString('id-ID'); };
+    img.onerror = function () { note.textContent = 'Pratinjau belum tersedia (kamera/WAF menolak). Coba "Putar video langsung".'; };
+    load(); timer = setInterval(function () { if (!document.hidden) load(); }, 5000);
+    var play = btn('▶ Putar video langsung', function () { clearInterval(timer); cam._play = true; self.inner = mountCore(cam, box); });
+    box.appendChild(actions(cam, [play]));
+    active = self; return self;
+  }
+  function mountCore(cam, box) {
     closePlayer();
     box.innerHTML = '';
     box.appendChild(el('div', 'cpv-title', esc(cam.title)));

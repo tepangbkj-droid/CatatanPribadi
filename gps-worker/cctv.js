@@ -703,7 +703,9 @@ export function parseM3u8(text, baseUrl) {
 const isTsUrl = (u) => { try { return /\.ts$/i.test(new URL(u).pathname); } catch (e) { return false; } };
 
 /** Ambil manifest (+ playlist varian bila master), unduh <= 2 segmen .ts terakhir total <= 3 MB. Melempar bila manifest tak terjangkau (kamera offline). */
-async function captureClip(env, cam, deadline) {
+async function captureClip(env, cam, deadline, opt) {
+  opt = opt || {};
+  const maxSeg = opt.maxSegments || CAP_MAX_SEGMENTS, maxBytes = opt.maxBytes || CAP_MAX_BYTES;
   const m1 = await capGet(env, cam.streamUrl, { timeoutMs: CAP_MANIFEST_TIMEOUT_MS, maxBytes: CAP_MANIFEST_MAX_BYTES, deadline });
   let pl = parseM3u8(new TextDecoder().decode(m1.bytes), m1.finalUrl);
   if (pl.kind === "master" && pl.variants.length) {
@@ -713,12 +715,12 @@ async function captureClip(env, cam, deadline) {
   if (pl.kind === "invalid") throw new Error("manifest bukan m3u8 valid");
   if (pl.kind === "unsupported") return { bytes: null, segments: 0, reason: pl.reason };
   if (pl.kind !== "media" || !pl.segments.length) return { bytes: null, segments: 0, reason: "tanpa segmen" };
-  const picked = pl.segments.slice(-CAP_MAX_SEGMENTS);
+  const picked = pl.segments.slice(-maxSeg);
   if (!picked.every((s) => isTsUrl(s.url))) return { bytes: null, segments: 0, reason: "segmen bukan .ts" };
   const parts = []; let used = 0;
   for (let i = picked.length - 1; i >= 0; i--) {                         // terbaru dulu; segmen lebih lama hanya bila masih muat
     try {
-      const s = await capGet(env, picked[i].url, { timeoutMs: CAP_SEGMENT_TIMEOUT_MS, maxBytes: CAP_MAX_BYTES - used, deadline });
+      const s = await capGet(env, picked[i].url, { timeoutMs: CAP_SEGMENT_TIMEOUT_MS, maxBytes: maxBytes - used, deadline });
       parts.unshift(s.bytes); used += s.bytes.length;
     } catch (e) { if (!parts.length) return { bytes: null, segments: 0, reason: e && e.tooBig ? "segmen terlalu besar" : "segmen gagal diunduh" }; break; }
   }
@@ -897,12 +899,12 @@ export async function getCaptureStatus(env, full) {
 // ---------- klip untuk pemantau "dekat CCTV" (cctv-near.js) ----------
 // Menangkap klip pendek (<= 2 segmen .ts, <= 3 MB) dari kamera HLS KATALOG server yang berada <= 80 m dari koordinat kamera terdekat,
 // menyimpannya sementara di R2 (cctv-near/), dan dikirim ke Telegram setelah subjek menjauh. Kamera di luar katalog server (hanya live) -> null.
-export async function proximityClip(env, camLat, camLng, now) {
+export async function proximityClip(env, camLat, camLng, now, opt) {
   try {
     if (!env.AUDIO) return null;
     const hit = nearestCamera(captureCameras(env), camLat, camLng, 80);
     if (!hit) return null;
-    const clip = await captureClip(env, hit.cam, now + CAP_TOTAL_BUDGET_MS);
+    const clip = await captureClip(env, hit.cam, now + CAP_TOTAL_BUDGET_MS, opt);
     if (!clip.bytes || !clip.bytes.length) return null;
     const key = `cctv-near/${new Date(now).toISOString().slice(0, 10)}/${slug(hit.cam.id) || "cam"}-${now}.ts`;
     await env.AUDIO.put(key, clip.bytes, { httpMetadata: { contentType: "video/mp2t" }, customMetadata: { camera: String(hit.cam.id).slice(0, 80) } });

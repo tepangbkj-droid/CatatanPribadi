@@ -26,6 +26,7 @@ import { getVehicleAck, recordVehicleAck, vehicleSuppressReason, claimVehicleCoo
 import { fcmReady, broadcast, clearActiveSos } from "./fcm.js";
 import { replayGuard } from "./replay.js";
 import { engineTick, engineView } from "./engine.js";
+import { guardFix } from "./gpsguard.js";
 import { getLock, setLock, parkingLockTick } from "./parkinglock.js";
 import { captureTick, pruneCaptures, getCaptureStatus, setCaptureMode, CAPTURE_MODES } from "./cctv.js";   // v4.2.10 Geofence-Triggered CCTV Capture
 import { bioStatus, bioRegisterOptions, bioRegisterVerify, bioChallenge, bioDelete, bioVerifyAssertion } from "./biometric.js";
@@ -425,8 +426,13 @@ export async function refreshState(env, force) {
       const state = { ...enforceFreshness(safe, Date.now(), statusLimit(env)), at: Date.now() };
       // Guard paket tidak berurutan: waktu GPS asli lebih lama dari yang sudah kita punya => posisi/kecepatan lama dibuang (marker tidak melompat mundur).
       const prevS = memState || (await kvGet(env, "iop_state").catch(() => null));
-      if (prevS && Number(prevS.gpsMs) > 0 && Number(state.gpsMs) > 0 && state.gpsMs < prevS.gpsMs && validLat(prevS.lat)) {
-        Object.assign(state, { lat: prevS.lat, lng: prevS.lng, speed: prevS.speed, heading: prevS.heading, gpsMs: prevS.gpsMs, satellites: prevS.satellites ?? state.satellites, outOfOrder: true });
+      if (state.lat !== null && state.lat !== undefined) {
+        const g = guardFix(prevS, state, prevS ? prevS.engineRunning : undefined);       // satelit<4, 0,0, waktu mundur, GPS spike, pin saat parkir, EMA saat melaju (gpsguard.js)
+        if (g.action === "hold" && prevS && validLat(prevS.lat)) {
+          Object.assign(state, { lat: prevS.lat, lng: prevS.lng, speed: prevS.speed, heading: prevS.heading, gpsMs: prevS.gpsMs, satellites: prevS.satellites ?? state.satellites, outOfOrder: true, fixHeld: g.reason, spikeN: g.spikeN || 0 });
+        } else if (g.action === "pin" || g.action === "accept") {
+          state.lat = g.lat; state.lng = g.lng; state.spikeN = g.spikeN || 0; if (g.action === "pin") state.fixPinned = true;
+        }
       }
       if (Date.now() - rawAt > 600000) {              // contoh respons (diagnosis) cukup tiap 10 menit
         rawAt = Date.now();
@@ -1044,7 +1050,7 @@ async function buildStatus(env, who, fresh) {
     if (fresh || !st || Date.now() - (Number(st.at) || 0) > liveMs) { try { st = await refreshState(env, !!fresh); } catch (e) { err = e; if (!st) throw e; } }
   st = enforceFreshness(st, Date.now(), statusLimit(env));       // data tersimpan ikut menua: tracker mati tidak pernah tampil bergerak
   const eng = await engineView(env, st).catch(() => ({ engineRunning: false, engineLabel: "" }));      // mesin hidup dihitung ulang terhadap umur data (tanpa menulis)
-  const tz0 = Number(env.TIMEZONE) || 7, srv = await tripTotals(env, Date.now(), tz0).catch(() => null), ride = await rideLive(env).catch(() => null);
+  const tz0 = Number(env.TIMEZONE) || 7, srv = await tripTotals(env, Date.now(), tz0).catch(() => null), ride = await rideLive(env).catch(() => null), odo = await kvGet(env, "odo_offset_km").catch(() => null);
   const ml = await readMileage(env, false).catch(() => null);
   const still = await kvGet(env, "trk_stationary").catch(() => null);
   const health = (await kvGet(env, "iopgps_health").catch(() => null)) || { ok: true };
@@ -1055,7 +1061,7 @@ async function buildStatus(env, who, fresh) {
     device: { id: DEVICE_ALIAS, label: unitName(env), online: st.online, acc: st.acc, engineRunning: eng.engineRunning, engineReason: eng.engineReason || null, engineSince: eng.engineSince || null, engineLabel: eng.engineLabel || "", ride, lat: st.lat, lng: st.lng, speedKmh: Math.round(st.speed || 0), heading: st.heading, gpsMs: st.gpsMs, serverMs: st.serverMs, fetchedAt: st.at,
       satellites: st.satellites ?? null, gsmSignal: st.gsmSignal ?? null, voltageV: st.voltageV ?? null, stateDuration: st.stateDuration || null, relayCut: st.relayCut ?? null, model: st.model || null, motionState: st.motionState ?? 0, stateChangeMs: st.stateChangeMs || null,
       dataAgeSec: st.ageSec, lastSeenMs: st.lastSeenMs || null, offlineReason: st.online ? null : (st.portalOnline ? "data_stale" : "portal_offline") },
-    relay: await relayInfo(env, st), mileage: ml ? { todayKm: Math.max(ml.today, srv ? srv.todayKm : 0), totalKm: Math.max(ml.total, srv ? srv.totalKm : 0), at: ml.at, server: srv } : (srv ? { todayKm: srv.todayKm, totalKm: srv.totalKm, at: Date.now(), server: srv } : null),
+    relay: await relayInfo(env, st), mileage: ml ? { todayKm: Math.max(ml.today, srv ? srv.todayKm : 0), totalKm: odo && srv ? Math.round((srv.totalKm + odo.km) * 100) / 100 : Math.max(ml.total, srv ? srv.totalKm : 0), calibrated: !!(odo && srv), offsetKm: odo ? odo.km : 0, at: ml.at, server: srv } : (srv ? { todayKm: srv.todayKm, totalKm: srv.totalKm, at: Date.now(), server: srv } : null),
     stationarySince: st.online ? (still && still.since || null) : null, emergencies: await activeEmergencies(env), alarms: await recentAlarms(env, 10),
     parking: { on: !!(park && park.on === true), mode: park && typeof park.on === "boolean" && !park.auto ? "manual" : "auto", armedAuto: !!(park && park.auto && park.on === true), virtual: !!(park && park.virtual), since: park && park.on === true ? park.at || null : null },
     parkingLock: await getLock(env),

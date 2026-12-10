@@ -10,6 +10,8 @@ import { kvGet, kvSet } from "./index.js";
 import { familyFids } from "./iopgps.js";
 import { weatherAt, rainWarning } from "./bmkg.js";
 import { withEngine, trustedNear } from "./engine.js";
+import { tripTotals } from "./track.js";
+import { theftGuardTick } from "./theftguard.js";
 
 const VEH = "vehicle_primary";
 const KM_PER_L = 47, FUEL_ALERT_KM = 180, SERVICE_ALERT_KM = 100;
@@ -78,7 +80,14 @@ export async function maintenanceTick(env, st) {
 export async function maintenanceAction(env, action, value) {
   await getMaintenance(env);
   const map = { refuel: ["fuel_trip_km=0,fuel_alert_at=0"], oil_engine: ["oil_engine_rem_km=2000,service_alert_at=0"], oil_gear: ["oil_gear_rem_km=4000,service_alert_at=0"], cvt_brake: ["cvt_brake_rem_km=8000,service_alert_at=0"] };
-  if (action === "set_odometer") { const v = Number(value); if (!Number.isFinite(v) || v < 0 || v > 999999) return false; await env.DB.prepare("UPDATE vehicle_maintenance SET last_odometer_km=?,updated_at=? WHERE id=?").bind(v, Date.now(), VEH).run(); return true; }
+  if (action === "set_odometer") {
+    const v = Number(value); if (!Number.isFinite(v) || v < 0 || v > 999999) return false;
+    await env.DB.prepare("UPDATE vehicle_maintenance SET last_odometer_km=?,updated_at=? WHERE id=?").bind(v, Date.now(), VEH).run();
+    // Kalibrasi spidometer fisik: odometer_offset_km = angka spidometer - total km hitungan server (Haversine). Total di kartu motor = hitungan server + offset, jadi persis sama dengan spidometer.
+    const raw = await tripTotals(env, Date.now(), Number(env.TIMEZONE) || 7).catch(() => null);
+    if (raw) await kvSet(env, "odo_offset_km", { km: Math.round((v - raw.totalKm) * 100) / 100, physicalKm: v, at: Date.now() }).catch(() => {});
+    return true;
+  }
   if (!map[action]) return false;
   await env.DB.prepare(`UPDATE vehicle_maintenance SET ${map[action][0]},updated_at=? WHERE id=?`).bind(Date.now(), VEH).run(); return true;
 }
@@ -287,6 +296,6 @@ export async function watchdogTick(env, st) {
 export async function smartTick(env, st) {
   const run = (n, p) => p.catch((e) => console.error("smart", n, e && e.message));
   st = await withEngine(env, st).catch(() => st);                 // cache lama (sebelum deploy) belum membawa engineRunning
-  await Promise.all([run("maint", maintenanceTick(env, st)), run("guard", guardTick(env, st)), run("watch", watchdogTick(env, st)), run("brief", briefingTick(env))]);
+  await Promise.all([run("theft", theftGuardTick(env, st)), run("maint", maintenanceTick(env, st)), run("guard", guardTick(env, st)), run("watch", watchdogTick(env, st)), run("brief", briefingTick(env))]);
   // Kunci Parkir Pintar (parkingLockTick) kini dijalankan iopTick (iopgps.js) tepat setelah posisi segar ditarik dari IOPGPS (v4.2.5).
 }

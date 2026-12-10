@@ -22,7 +22,7 @@
   function create(o) {
     o = o || {};
     var defAcc = o.defaultAcc > 0 ? o.defaultAcc : 15, maxAcc = o.maxAcc > 0 ? o.maxAcc : 150;
-    var maxMps = o.maxSpeedMps > 0 ? o.maxSpeedMps : 60;               // 216 km/j
+    var maxMps = o.maxSpeedMps > 0 ? o.maxSpeedMps : 38.9;             // 140 km/j (Gear 125 / jalan kota)
     var holdKmh = o.holdKmh > 0 ? o.holdKmh : 2.5;                      // di bawah ini dianggap diam
     var s = null;                                                       // state
 
@@ -40,24 +40,27 @@
       var lat = +f.lat, lng = +f.lng, ts = +f.ts || Date.now();
       if (!isFinite(lat) || !isFinite(lng) || (lat === 0 && lng === 0) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return s ? snapshot('invalid') : null;
       var acc = f.acc > 0 ? +f.acc : (accFromSats(+f.sats) || defAcc);
+      var satsBad = f.sats >= 0 && f.sats !== null && f.sats !== '' && +f.sats < 4;   // satelit < 4 (bila diketahui) = fix tidak dipercaya
       if (!s) {
-        s = { o: { lat: lat, lng: lng }, x: 0, y: 0, p: acc * acc, t: ts, kmh: f.speedKmh >= 0 ? +f.speedKmh : 0, head: isFinite(f.heading) && f.heading >= 0 ? +f.heading : null,
+        s = { lastAcc: acc, o: { lat: lat, lng: lng }, x: 0, y: 0, p: acc * acc, t: ts, kmh: f.speedKmh >= 0 ? +f.speedKmh : 0, head: isFinite(f.heading) && f.heading >= 0 ? +f.heading : null,
           vx: 0, vy: 0, hold: null, still: 0, bad: 0, rej: 0, lastXY: { x: 0, y: 0 }, lastHeadAt: { x: 0, y: 0 } };
         return snapshot(null);
       }
       if (ts <= s.t) return snapshot('stale');                          // duplikat / mundur
       var dt = Math.min(120, (ts - s.t) / 1000), m = toXY(lat, lng);
       if (acc > maxAcc && s.rej < 5) { s.rej++; return snapshot('akurasi'); }      // 5x berturut-turut buruk: terima dengan bobot kecil
+      // sinyal kasar (BTS/Wi-Fi, > 45 m) tepat setelah fix bagus (<= 25 m) atau satelit < 4: tahan posisi lama (maks 4x berturut-turut, lalu diterima)
+      if (((acc > 45 && s.lastAcc <= 25) || satsBad) && s.rej < 4) { s.rej++; return snapshot('akurasi'); }
       if (acc <= maxAcc) s.rej = 0;
 
       var dx = m.x - s.x, dy = m.y - s.y, dist = Math.hypot(dx, dy);
-      var impliedMps = dist / dt;
-      if (impliedMps > maxMps && dist > 3 * acc + 50) {                  // lompatan mustahil
+      var impliedMps = dist / dt, rawDt = (ts - s.t) / 1000;
+      if ((impliedMps > maxMps && dist > 3 * acc + 50) || (rawDt < 5 && dist > 400)) {   // > 140 km/j, atau > 400 m dalam < 5 dtk = lompatan                  // lompatan mustahil
         if (++s.bad < 3) return snapshot('lompatan');
         s.o = { lat: lat, lng: lng }; s.x = 0; s.y = 0; s.p = acc * acc; s.t = ts; s.hold = null; s.vx = s.vy = 0; s.bad = 0;   // pindah sungguhan: mulai ulang
         return snapshot(null);
       }
-      s.bad = 0;
+      s.bad = 0; s.lastAcc = acc;
 
       var devKmh = isFinite(f.speedKmh) && f.speedKmh >= 0 ? +f.speedKmh : null;
       var curKmh = devKmh != null ? devKmh : impliedMps * 3.6;

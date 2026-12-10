@@ -210,10 +210,16 @@ async function sessionPoints(env, from, to) {
   const a = await env.DB.prepare("SELECT t,lat,lng,speed,satellites AS sat FROM device_track_logs WHERE t BETWEEN ? AND ? ORDER BY t LIMIT 20000").bind(from, to).all().catch(() => ({ results: [] }));
   return (a.results || []).map((r) => ({ t: r.t, lat: r.lat, lng: r.lng, speedKmh: Math.round(r.speed || 0), sat: r.sat }));
 }
+const TRIP_GRACE_MS = 4 * 60000;     // berhenti sebentar (lampu merah / minimarket) <= 4 menit = lanjutan trip yang sama, bukan trip baru
 export async function rideStart(env, st, startedAt) {
   if (!env.DB || !(startedAt > 0)) return null;
   await ensureTripTable(env);
   const id = "r" + startedAt, now = Date.now();
+  const prevT = await env.DB.prepare("SELECT id,started_at,ended_at FROM vehicle_trips WHERE ended_at IS NOT NULL AND ended_at >= ? AND ended_at <= ? AND (end_reason IS NULL OR end_reason IN ('engine_off','superseded_grace')) ORDER BY ended_at DESC LIMIT 1").bind(startedAt - TRIP_GRACE_MS, startedAt + 1000).first().catch(() => null);
+  if (prevT && prevT.id !== id) {            // buka kembali trip sebelumnya (jarak dihitung ulang dari seluruh titik sesi saat ditutup lagi)
+    const open = await env.DB.prepare("SELECT id FROM vehicle_trips WHERE ended_at IS NULL AND id<>? LIMIT 1").bind(prevT.id).first().catch(() => null);
+    if (!open) { await env.DB.prepare("UPDATE vehicle_trips SET ended_at=NULL,end_reason=NULL,end_lat=NULL,end_lng=NULL WHERE id=?").bind(prevT.id).run(); liveMemo = null; return prevT.id; }
+  }
   const open = await env.DB.prepare("SELECT id,started_at FROM vehicle_trips WHERE ended_at IS NULL AND id<>? ORDER BY started_at DESC LIMIT 3").bind(id).all().catch(() => ({ results: [] }));
   for (const o of open.results || []) await rideEnd(env, startedAt, "superseded", null, o.id);        // sesi lama yang menggantung ditutup dulu
   const ok = st && validLat(st.lat) && validLng(st.lng);
