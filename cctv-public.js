@@ -119,6 +119,10 @@
     if (u.charAt(0) === '/' || /^https?:\/\//i.test(u)) return WORKER + '/api/proxy/cctv?url=' + encodeURIComponent(u);
     return u;
   }
+  // Penyebab galat dari Worker (JSON { code, upstreamStatus, reason }) -> kalimat singkat untuk UI.
+  var CODE_LABEL = { timeout: 'waktu habis', ssl_invalid: 'sertifikat SSL tidak valid', origin_denied: 'ditolak server kamera', not_found: 'tidak ditemukan', origin_error: 'error di server kamera',
+    unreachable: 'server kamera tidak terjangkau', html_block: 'diblokir (halaman HTML)', blocked_host: 'host tidak diizinkan', rate_limited: 'dibatasi', bad_redirect: 'pengalihan bermasalah' };
+  function codeTag(j) { return j && j.code ? ' [' + (CODE_LABEL[j.code] || j.code) + (j.upstreamStatus ? ' · HTTP ' + j.upstreamStatus : '') + ']' : ''; }
   function searchUrl(t) { return 'https://www.google.com/search?q=' + encodeURIComponent('live cctv ' + t); }
 
   function injectCss() {
@@ -128,7 +132,7 @@
       '.cpv-btn{display:flex;align-items:center;justify-content:center;gap:6px;min-width:44px;height:44px;padding:0 12px;border-radius:12px;border:2px solid transparent;background:rgba(255,255,255,.97);box-shadow:0 4px 14px rgba(0,0,0,.28);font:600 14px/1 system-ui,sans-serif;color:#1f2937;cursor:pointer}',
       '.cpv-btn[aria-pressed="true"]{border-color:#dc2626;background:#fee2e2;color:#7f1d1d}',
       '.cpv-ico{width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:15px;box-shadow:0 2px 7px rgba(0,0,0,.4);border:2px solid #fff;background:#fff}',
-      '.cpv-ico.djka{background:#dbeafe;border-color:#1d4ed8}.cpv-badge-djka{display:inline-block;margin:2px 0 4px;padding:2px 8px;border-radius:999px;background:#1d4ed8;color:#fff;font-size:11px;font-weight:700}.cpv-ico.hls,.cpv-ico.image,.cpv-ico.video,.cpv-ico.iframe,.cpv-ico.auto{background:#fee2e2;border-color:#dc2626}.cpv-ico.off{background:#e5e7eb;border-color:#9ca3af;opacity:.7;filter:grayscale(1)}',
+      '.cpv-ico.djka{background:#dbeafe;border-color:#1d4ed8}.cpv-badge-snap{display:inline-block;margin:2px 0 4px;padding:2px 8px;border-radius:999px;background:#b45309;color:#fff;font-size:11px;font-weight:700}.cpv-badge-djka{display:inline-block;margin:2px 0 4px;padding:2px 8px;border-radius:999px;background:#1d4ed8;color:#fff;font-size:11px;font-weight:700}.cpv-ico.hls,.cpv-ico.image,.cpv-ico.video,.cpv-ico.iframe,.cpv-ico.auto{background:#fee2e2;border-color:#dc2626}.cpv-ico.off{background:#e5e7eb;border-color:#9ca3af;opacity:.7;filter:grayscale(1)}',
       '.cpv-cl{display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(220,38,38,.9);color:#fff;font:700 12px system-ui,sans-serif;border:3px solid rgba(255,255,255,.95);box-shadow:0 2px 8px rgba(0,0,0,.45)}',
       '.cpv-stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}',
       '.cpv-idle{display:flex;flex-direction:column;align-items:center;gap:10px;padding:22px 12px;text-align:center;font-size:12px;line-height:1.4;color:#475569;background:#f1f5f9;border-radius:12px}.cpv-msg small{white-space:pre-line;word-break:break-word}.cpv-warn{font-size:11px;color:#92400e;background:#fef3c7;border-radius:8px;padding:6px 8px;margin-top:6px}.cpv-ico.windy{background:#e0f2fe;border-color:#0284c7}.cpv-ico.portal{background:#f1f5f9;border-color:#64748b}',
@@ -212,6 +216,9 @@
     stage.appendChild(m); return m;
   }
 
+  function errDetail(d) {       // badan JSON galat Worker yang ikut terbawa di event galat hls.js (bila ada)
+    try { var r = d && d.response; if (!r || r.data == null) return null; var t = typeof r.data === 'string' ? r.data : new TextDecoder().decode(r.data), j = JSON.parse(t); return j && (j.reason || j.error) ? { reason: j.reason || j.error, code: j.code, upstreamStatus: j.upstreamStatus } : null; } catch (e) { return null; }
+  }
   function mountIframe(stage, url, title) {
     var f = el('iframe'); f.title = 'Siaran ' + title; f.setAttribute('allow', 'autoplay; fullscreen; picture-in-picture');
     f.setAttribute('referrerpolicy', 'no-referrer'); f.allowFullscreen = true; f.loading = 'lazy';
@@ -248,8 +255,8 @@
         if (d.type === Hls.ErrorTypes.NETWORK_ERROR) {
           var manifestFail = d.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR || d.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT;
           if (!manifestFail && netRetry < 1) { netRetry++; mine.startLoad(); return; }
-          var code = d.response && d.response.code;
-          next('Stream ATCS tidak dapat dibuka', code ? 'Server membalas HTTP ' + code + (code === 403 || code === 404 ? ' (kamera offline atau menolak proxy).' : '.') : 'Proxy Worker/server kamera tidak dapat dijangkau.');
+          var code = d.response && d.response.code, ed = errDetail(d);
+          next('Stream ATCS tidak dapat dibuka', ed ? ed.reason + codeTag(ed) : code ? 'Server membalas HTTP ' + code + (code === 403 || code === 404 ? ' (kamera offline atau menolak proxy).' : '.') : 'Proxy Worker/server kamera tidak dapat dijangkau.');
         } else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) {
           if (mediaRec < 2) { mediaRec++; mine.recoverMediaError(); return; }
           next('Video tidak bisa diputar', 'Format video tidak didukung perangkat ini.');
@@ -288,9 +295,9 @@
       if (!r.ok) {
         clearTimeout(t);
         return r.json().then(function (j) {
-          var msg = (j && j.error) || ('HTTP ' + r.status);
-          if (r.status === 404 && !/server kamera/.test(msg)) msg += ' (bila bukan dari server kamera: Worker belum memakai entry.js)';
-          return { ok: false, reason: msg };
+          var msg = (j && (j.reason || j.error)) || ('HTTP ' + r.status);
+          if (r.status === 404 && !/server kamera/.test(msg) && !(j && j.code)) msg += ' (bila bukan dari server kamera: Worker belum memakai entry.js)';
+          return { ok: false, reason: msg + codeTag(j), code: j && j.code, upstreamStatus: j && j.upstreamStatus };
         }, function () { return { ok: false, reason: 'HTTP ' + r.status }; });
       }
       if (/^image\/|multipart\//.test(ct)) { clearTimeout(t); try { r.body.cancel(); } catch (e) {} return { ok: true, kind: 'image', snap: !/multipart\//.test(ct) }; }
@@ -301,7 +308,7 @@
       });
     }).catch(function (e) {
       clearTimeout(t);
-      return { ok: false, net: true, reason: e && e.name === 'AbortError' ? 'waktu habis (9 dtk)' : 'Worker tidak dapat dijangkau (belum ter-deploy, ALLOW_ORIGIN tidak cocok, atau diblokir CORS)' };
+      return { ok: false, net: true, reason: e && (e.name === 'AbortError' || e.name === 'TimeoutError') ? 'waktu habis (9 dtk)' : 'Worker tidak dapat dijangkau (belum ter-deploy, ALLOW_ORIGIN tidak cocok, atau diblokir CORS)' };
     });
   }
   function resolveCam(cam) {
@@ -349,23 +356,62 @@
   // Isi popup: dipanggil saat popup DIBUKA. Mengembalikan fungsi pembersih.
   // Hemat kuota Worker: pemutar dihancurkan (hls.destroy + video.src dikosongkan) saat popup ditutup, pindah kamera,
   // aplikasi/tab masuk latar belakang, atau setelah 3 menit; setelah itu penonton menekan "Putar Ulang / Lanjut".
-  // Stasiun DJKA: pratinjau ringan (frame.jpeg, diperbarui tiap 5 dtk) lebih dulu; playlist .m3u8 baru dimuat setelah tombol "Putar video" (hemat kuota Worker).
-  function mount(cam, box) {
-    if (!cam.djka || cam._play) return mountCore(cam, box);
-    closePlayer(); box.innerHTML = '';
-    box.appendChild(el('div', 'cpv-title', esc(cam.title)));
-    box.appendChild(el('div', '', '<span class="cpv-badge-djka">🚆 Stasiun DJKA</span>'));
-    var stage = el('div', 'cpv-stage'), img = el('img'), note = el('div', 'cpv-sub', ''), timer = null;
-    img.alt = 'Pratinjau ' + cam.title; img.style.cssText = 'width:100%;border-radius:10px;min-height:110px;background:#0f172a;display:block';
-    stage.appendChild(img); box.appendChild(stage); box.appendChild(note);
-    var self = { inner: null, destroy: function () { clearInterval(timer); cam._play = false; try { img.onload = img.onerror = null; img.removeAttribute('src'); } catch (e) {} var i = self.inner; self.inner = null; if (i) { try { i.destroy(); } catch (e) {} } } };
-    function load() { if (cam.snapshotUrl) img.src = cam.snapshotUrl + '&t=' + Date.now(); }
-    img.onload = function () { note.textContent = 'Pratinjau snapshot • ' + new Date().toLocaleTimeString('id-ID'); };
-    img.onerror = function () { note.textContent = 'Pratinjau belum tersedia (kamera/WAF menolak). Coba "Putar video langsung".'; };
-    load(); timer = setInterval(function () { if (!document.hidden) load(); }, 5000);
-    var play = btn('▶ Putar video langsung', function () { clearInterval(timer); cam._play = true; self.inner = mountCore(cam, box); });
-    box.appendChild(actions(cam, [play]));
+  // Stasiun DJKA: tahap gambar lebih dulu (frame.jpeg tiap 5 dtk, hemat kuota Worker); playlist .m3u8 baru dimuat setelah "Putar video langsung".
+  // Bila video gagal (HTTP 502/403, WAF "Request Rejected", tidak ada gambar dalam 10 dtk) otomatis pindah ke "Mode Snapshot": gambar terbaru diperbarui tiap 4 dtk.
+  function mountBase(cam, box) {
+    if (!cam.djka) return mountCore(cam, box);
+    closePlayer();
+    var timer = null, img = null, self = { inner: null, w: null, destroy: function () { cleanup(); } };
+    function cleanup() {
+      clearInterval(timer); timer = null;
+      if (self.w) { self.w.stop(); self.w = null; }
+      if (img) { try { img.onload = img.onerror = null; img.removeAttribute('src'); } catch (e) {} img = null; }
+      var i = self.inner; self.inner = null; if (i) { try { i.destroy(); } catch (e) {} }
+    }
+    function stage(mode, why) {                       // mode: 'preview' | 'snapshot'
+      cleanup(); box.innerHTML = '';
+      box.appendChild(el('div', 'cpv-title', esc(cam.title)));
+      box.appendChild(el('div', '', '<span class="cpv-badge-djka">🚆 Stasiun DJKA</span>' + (mode === 'snapshot' ? ' <span class="cpv-badge-snap">📸 Mode Snapshot</span>' : '')));
+      var st = el('div', 'cpv-stage'), note = el('div', 'cpv-sub', mode === 'snapshot' ? 'Video tidak tersedia (' + esc(String(why || 'gagal dimuat').slice(0, 140)) + '). Menampilkan gambar terbaru, diperbarui tiap 4 dtk.' : '');
+      img = el('img'); img.alt = 'Snapshot ' + cam.title; img.style.cssText = 'width:100%;border-radius:10px;min-height:110px;background:#0f172a;display:block';
+      st.appendChild(img); box.appendChild(st); box.appendChild(note);
+      var every = mode === 'snapshot' ? 4000 : 5000;
+      function load() { if (img && cam.snapshotUrl) img.src = cam.snapshotUrl + '&t=' + Date.now(); }
+      img.onload = function () { note.textContent = (mode === 'snapshot' ? 'Mode Snapshot' : 'Pratinjau snapshot') + ' • ' + new Date().toLocaleTimeString('id-ID'); };
+      img.onerror = function () { note.textContent = 'Gambar belum tersedia (kamera/WAF menolak). Mencoba lagi otomatis…'; };
+      load(); timer = setInterval(function () { if (!document.hidden) load(); }, every);
+      var play = btn(mode === 'snapshot' ? '↻ Coba putar video lagi' : '▶ Putar video langsung', function () { video(); });
+      box.appendChild(actions(cam, [play]));
+    }
+    function video() {
+      cleanup();
+      self.inner = mountCore(cam, box);               // memanggil closePlayer() -> self.destroy() -> cleanup() (sudah kosong); aman
+      self.w = watchStart(box, { timeoutMs: 10000, onFail: function (why) { stage('snapshot', why); } });
+      active = self;
+    }
+    stage('preview');
     active = self; return self;
+  }
+  // Pemantau kegagalan pemutaran, opsional (opts.onFail(alasan), opts.timeoutMs bawaan 8000): gagal bila pemutar menampilkan galat atau belum ada frame/gambar dalam batas waktu.
+  // Hanya mengamati DOM/event pada box; pemutar tidak diubah. Dipakai modal "CCTV terdekat dari motor" untuk lompat otomatis ke kamera berikutnya.
+  function watchStart(box, opts) {
+    if (!opts || typeof opts.onFail !== 'function') return null;
+    var done = false, timer = null, mo = null, ms = opts.timeoutMs > 0 ? opts.timeoutMs : 8000;
+    function stop() { done = true; clearTimeout(timer); if (mo) { try { mo.disconnect(); } catch (e) {} mo = null; } box.removeEventListener('playing', ok, true); box.removeEventListener('load', ok, true); }
+    function ok() { if (!done) stop(); }
+    function fail(reason) { if (done) return; stop(); try { opts.onFail(reason); } catch (e) {} }
+    box.addEventListener('playing', ok, true); box.addEventListener('load', ok, true);
+    if (global.MutationObserver) {
+      mo = new global.MutationObserver(function () { var m = box.querySelector('.cpv-msg[role="alert"]'); if (m) fail((m.textContent || 'galat pemutar').replace(/\s+/g, ' ').trim()); });
+      mo.observe(box, { childList: true, subtree: true });
+    }
+    timer = setTimeout(function () { fail('tidak ada gambar dalam ' + Math.round(ms / 1000) + ' dtk'); }, ms);
+    return { stop: stop };
+  }
+  function mount(cam, box, opts) {
+    var w = watchStart(box, opts), h = mountBase(cam, box);
+    if (w && h) { var d = h.destroy; h.destroy = function () { w.stop(); return d.apply(h, arguments); }; }
+    return h;
   }
   function mountCore(cam, box) {
     closePlayer();
@@ -786,7 +832,8 @@
     health: { get: hGet, isCooldown: inCooldown, ok: hOk, fail: hFail, cooldownMs: COOLDOWN_MS, failLimit: FAIL_LIMIT },
     nearby: nearby, alongRoute: alongRoute, routePreview: routePreview, isAtcsActive: isAtcsActive, distM: distM,
     setWorker: function (u) { WORKER = String(u || '').replace(/\/+$/, ''); },     // pemakaian tanpa peta (layar SOS): alamat Worker untuk proxy stream
-    mount: function (cam, box) { injectCss(); return mount(cam, box); },     // pemutar langsung di dalam elemen mana pun (satu pemutar aktif sekaligus)
+    mount: function (cam, box, opts) { injectCss(); return mount(cam, box, opts); },     // opts = { onFail(alasan), timeoutMs }: pantau kegagalan (bawaan 8 dtk)
+    searchUrl: searchUrl,     // pemutar langsung di dalam elemen mana pun (satu pemutar aktif sekaligus)
     marker: function (cam) { injectCss(); return makeMarker(cam); },         // marker Leaflet dengan popup pemutar
     attach: attach, detach: detach, closePlayer: closePlayer,
     toggle: function (map) { var st = states.get(map); if (st) setOn(map, !st.on); return st ? st.on : false; },

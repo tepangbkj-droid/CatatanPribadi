@@ -57,3 +57,28 @@ export async function sendPhotoBurst(cfg, frames, caption, opts) {
   const rs = await Promise.all(cfg.ids.map(post)), sent = rs.filter(Boolean).length;
   return { ok: sent > 0, sent };
 }
+
+// Kirim video MJPEG AVI (hasil avi.js muxMjpegAvi) lewat sendVideo (video/x-msvideo, supports_streaming). Gagal sebagai video -> sendDocument agar tidak hilang.
+// info = { width, height, durationSec }. Mengembalikan { ok, sent, asVideo }.
+export async function sendAviVideo(cfg, bytes, baseName, caption, info, opts) {
+  opts = opts || {}; info = info || {};
+  if (!cfg || !cfg.token || !cfg.ids || !cfg.ids.length || !bytes || !bytes.length) return { ok: false, sent: 0, asVideo: false };
+  const post = async (id, method, field, name, extra) => {
+    try {
+      const fd = new FormData(); fd.append("chat_id", String(id)); fd.append("caption", String(caption).slice(0, 1000));
+      if (opts.html) fd.append("parse_mode", "HTML");
+      for (const k of Object.keys(extra || {})) fd.append(k, String(extra[k]));
+      fd.append(field, new Blob([bytes], { type: "video/x-msvideo" }), name);
+      const r = await fetch(`https://api.telegram.org/bot${cfg.token}/${method}`, { method: "POST", body: fd, signal: AbortSignal.timeout(15000) });
+      if (!r.ok) console.error("telegram", method, r.status);
+      return r.ok;
+    } catch (e) { console.error("telegram", method, e && e.name); return false; }
+  };
+  let asVideo = false;
+  const rs = await Promise.all(cfg.ids.map(async (id) => {
+    if (await post(id, "sendVideo", "video", baseName + ".avi", { supports_streaming: "true", width: info.width || 0, height: info.height || 0, duration: info.durationSec || 0 })) { asVideo = true; return true; }
+    return post(id, "sendDocument", "document", baseName + ".avi");
+  }));
+  const sent = rs.filter(Boolean).length;
+  return { ok: sent > 0, sent, asVideo };
+}

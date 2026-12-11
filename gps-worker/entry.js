@@ -46,6 +46,8 @@ import base from "./index.js";
 import { handleTrafficTile, handleTrafficStatus, handleCorridorCheck } from "./traffic.js";
 import { handleSnapRoads } from "./snap.js";
 import { handleDjka } from "./djka.js";
+import { setProxyGet, INTERNAL_ORIGIN } from "./proxyhook.js";
+import { ProxyError, codeFromStatus, isTimeoutErr, preferHttp, fetchUpstream as fetchUp, rewriteM3u8 as rewriteM3u8Core } from "./proxyfetch.js";
 import { handleTelegramWebhook, handleTelegramSetup } from "./telegram.js";
 import { withFirebaseEnv, fcmDiagnose, serviceAccount } from "./fcm.js";
 import { handleIop, handleCompat, iopTick, iopPrimary } from "./iopgps.js";
@@ -69,7 +71,7 @@ function hardened(res) {
 const REFERER = "https://atcsindonesia.com/";
 const ORIGIN = "https://atcsindonesia.com";
 const UA = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36";
-const UPSTREAM_TIMEOUT_MS = 15000;
+const UPSTREAM_TIMEOUT_MS = 8000;         // setiap fetch ke server kamera: AbortSignal.timeout(8000) agar tidak menggantung saat origin mati / memblokir IP Cloudflare
 const SNIFF_MAX_BYTES = 3 * 1024 * 1024;
 const MAX_URL_LEN = 4096;            // URL segmen bertoken bisa panjang; sebelumnya 2000 membuat HTTP 400
 
@@ -225,8 +227,6 @@ function upstreamCandidates(env, pathQuery) {
   return out;
 }
 
-class ProxyError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
-
 // ---------- profil header Referer/Origin per domain sumber ----------
 // Server kamera yang anti-hotlink biasanya hanya menerima Referer dari situsnya sendiri atau portal resminya.
 const SOURCE_ORIGINS = [
@@ -280,43 +280,10 @@ function upstreamHeaders(req, pf) {
   return h;
 }
 
-// Ikuti pengalihan satu per satu (maks 3) dan periksa ulang tiap host, supaya whitelist tidak bisa dilewati lewat redirect.
-async function fetchUpstream(startUrl, headers, signal, env) {
-  let url = startUrl;
-  for (let hop = 0; hop <= 3; hop++) {
-    const res = await fetch(url.href, { method: "GET", headers, redirect: "manual", signal });
-    const loc = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
-    if (!loc) return { res, url };
-    try { await res.body.cancel(); } catch (e) { /* abaikan */ }
-    let next;
-    try { next = new URL(loc, url); } catch (e) { throw new ProxyError(502, "alamat pengalihan tidak valid"); }
-    if (!/^https?:$/.test(next.protocol) || hostBlocked(next.hostname) || !hostAllowed(env, next.hostname)) {
-      throw new ProxyError(403, "pengalihan ke host yang tidak diizinkan: " + next.hostname);
-    }
-    url = next;
-  }
-  throw new ProxyError(508, "terlalu banyak pengalihan");
-}
-
 // ---------- penulisan ulang playlist HLS ----------
 // Host yang lolos whitelist (termasuk subdomain wildcard) dialihkan lewat proxy; host di luar whitelist hanya dijadikan
 // URL absolut (supaya path relatif tidak salah menunjuk ke Worker) dan dibiarkan memakai jalurnya sendiri.
-function rewriteM3u8(text, baseUrl, selfBase, env) {
-  const prox = (raw) => {
-    if (/^data:/i.test(raw)) return raw;
-    let abs;
-    try { abs = new URL(raw, baseUrl); } catch (e) { return raw; }
-    if (!/^https?:$/.test(abs.protocol)) return raw;
-    if (env && (hostBlocked(abs.hostname) || !hostAllowed(env, abs.hostname))) return abs.href;
-    return selfBase + "/api/proxy/cctv?url=" + encodeURIComponent(abs.href);
-  };
-  return text.split(/\r?\n/).map((line) => {
-    const t = line.trim();
-    if (!t) return line;
-    if (t.charAt(0) === "#") return line.replace(/URI="([^"]+)"/g, (m, uri) => 'URI="' + prox(uri) + '"');
-    return prox(t);
-  }).join("\n");
-}
+const rewriteM3u8 = (text, baseUrl, selfBase, env) => rewriteM3u8Core(text, baseUrl, selfBase, env, { hostBlocked, hostAllowed });
 
 const MEDIA_EXT = /\.(ts|m4s|mp4|m4a|aac|jpe?g|png|webp|gif|key|vtt|flv)$/i;
 
@@ -369,28 +336,30 @@ async function fetchFirst(req, env, self, cands) {
   for (const target of cands) {
     if (!/^https?:$/.test(target.protocol)) { lastErr = new ProxyError(400, "hanya http/https"); continue; }
     if (target.host === self.host) { lastErr = new ProxyError(400, "tidak boleh memproxy dirinya sendiri"); continue; }
-    if (hostBlocked(target.hostname)) { lastErr = new ProxyError(403, "host diblokir: " + target.hostname); continue; }
-    if (!hostAllowed(env, target.hostname)) { lastErr = new ProxyError(403, "host tidak ada di daftar CCTV_PROXY_HOSTS: " + target.hostname); continue; }
+    if (hostBlocked(target.hostname)) { lastErr = new ProxyError(403, "host diblokir: " + target.hostname, { code: "blocked_host" }); continue; }
+    if (!hostAllowed(env, target.hostname)) { lastErr = new ProxyError(403, "host tidak ada di daftar CCTV_PROXY_HOSTS: " + target.hostname, { code: "blocked_host" }); continue; }
     for (const pf of headerProfiles(env, target)) {
-      const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), UPSTREAM_TIMEOUT_MS);
       let retry = false;
       try {
-        const r = await fetchUpstream(target, upstreamHeaders(req, pf), ctl.signal, env);
+        const r = await fetchUp(target, upstreamHeaders(req, pf), UPSTREAM_TIMEOUT_MS, env, { hostBlocked, hostAllowed });
         const rct = (r.res.headers.get("content-type") || "").toLowerCase();
         if ((r.res.ok || r.res.status === 206) && !/text\/html/.test(rct)) {
           rememberProfile(target.hostname.toLowerCase(), pf.name);
           return { res: r.res, finalU: r.url, usedRef: pf.name };
         }
+        const st = r.res.status;
         lastErr = r.res.ok
-          ? new ProxyError(502, "server kamera mengembalikan halaman HTML (diblokir atau error), bukan stream: " + r.url.host)
-          : new ProxyError(r.res.status, "server kamera membalas HTTP " + r.res.status + " (" + target.host + ")");
+          ? new ProxyError(502, "server kamera mengembalikan halaman HTML (diblokir atau error), bukan stream: " + r.url.host, { code: "html_block", upstreamStatus: st, reason: "origin mengembalikan halaman HTML (diblokir)" })
+          : st === 525 || st === 526
+            ? new ProxyError(526, "sertifikat SSL server kamera tidak valid (HTTP " + st + "): " + target.host, { code: "ssl_invalid", upstreamStatus: st, reason: "sertifikat SSL server kamera tidak valid" })
+            : new ProxyError(st, "server kamera membalas HTTP " + st + " (" + target.host + ")", { upstreamStatus: st, reason: st === 401 || st === 403 ? "ditolak server kamera (HTTP " + st + ")" : "server kamera membalas HTTP " + st });
         try { await r.res.body.cancel(); } catch (e) { /* abaikan */ }
-        retry = r.res.status !== 416 && r.res.status !== 429;
+        retry = st !== 416 && st !== 429 && st !== 526 && st !== 525;
       } catch (e) {
         lastErr = e instanceof ProxyError ? e
-          : new ProxyError(504, (e && e.name === "AbortError" ? "server kamera tidak merespons (waktu habis): " : "server kamera tidak dapat dijangkau: ") + target.host);
-      } finally { clearTimeout(timer); }
+          : isTimeoutErr(e) ? new ProxyError(504, "server kamera tidak merespons (waktu habis): " + target.host, { code: "timeout", reason: "waktu habis 8 dtk" })
+          : new ProxyError(504, "server kamera tidak dapat dijangkau: " + target.host, { code: "unreachable", reason: "server kamera tidak dapat dijangkau" });
+      }
       if (!retry) break;
     }
   }
@@ -418,8 +387,10 @@ async function handleProxy(req, env) {
   for (let depth = 0; depth < 3; depth++) {
     const f = await fetchFirst(req, env, self, cands);
     if (f.err) {
-      const st = f.err.status >= 400 && f.err.status < 600 ? f.err.status : 502;
-      return jsonRes({ ok: false, error: f.err.message || "gagal memproxy" }, st, env, req, { "x-cctv-upstream": String(st) });
+      let st = f.err.status >= 400 && f.err.status < 600 ? f.err.status : 502;
+      if (st >= 520 && st <= 530) st = 502;                       // kode 52x milik Cloudflare: jangan dikirim apa adanya (bisa diganti halaman galat edge); rinciannya ada di JSON (code/upstreamStatus)
+      const ex = f.err;
+      return jsonRes({ ok: false, error: ex.message || "gagal memproxy", code: ex.code || codeFromStatus(st), upstreamStatus: ex.upstreamStatus != null ? ex.upstreamStatus : null, reason: ex.reason || ex.message || "gagal memproxy" }, st, env, req, { "x-cctv-upstream": String(ex.upstreamStatus != null ? ex.upstreamStatus : st), "x-cctv-code": String(ex.code || "") });
     }
     const res = f.res, finalUrl = f.finalU.href, finalPath = f.finalU.pathname;
     const ct = (res.headers.get("content-type") || "").toLowerCase();
@@ -466,6 +437,9 @@ async function handleProxy(req, env) {
   }
   return jsonRes({ ok: false, error: "terlalu banyak lompatan respons JSON" }, 508, env, req);
 }
+
+// Perekam di cron (cctvrec.js) memakai handler yang sama lewat proxyhook.js.
+setProxyGet((env, pathQuery) => handleProxy(new Request(INTERNAL_ORIGIN + pathQuery, { headers: { accept: "*/*" } }), env));
 
 // ---------- /api/cctv-points (Overpass + cache 15 menit) ----------
 const OVP_URLS = [

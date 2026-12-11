@@ -75,3 +75,15 @@ test("djkaClip: ambil 4 segmen terbaru dan gabungkan berurutan; burst snapshot m
   assert.equal((await djkaSnapshotBurst({}, GAMBIR_ID, 3, 5)).length, 3); assert.equal(DJKA_CAMERAS.length, 20);
   assert.equal((await djkaClip({}, "bukan-id", {})).bytes, null);
 });
+
+test("HLS DJKA 403/502/html: cookie diperbarui TEPAT 1x, lalu balas 502 dengan header x-djka-fallback=snapshot dan payload fallback ke endpoint snapshot", async () => {
+  for (const [stt, ct] of [[403, "text/html"], [502, "text/html"], [200, "text/html"]]) {
+    let sess = 0, m3u8 = 0; globalThis.fetch = async (url) => { url = String(url);
+      if (url.includes("/stream.html")) { sess++; return new Response("x", { headers: [["set-cookie", "TS01481f97abc=n" + sess + "; Path=/"]] }); }
+      m3u8++; return new Response("<html><title>Request Rejected</title></html>", { status: stt, headers: { "content-type": ct } }); };
+    M.__noop;
+    const r = await handleDjka(mkReq("/api/djka/hls?src=" + encodeURIComponent(GAMBIR_ID)), {}, null, H), j = await r.json();
+    assert.equal(r.status, 502); assert.equal(r.headers.get("x-djka-fallback"), "snapshot"); assert.equal(j.fallback.mode, "snapshot"); assert.match(j.fallback.snapshotUrl, /\/api\/djka\/snapshot\?src=/); assert.ok(j.code && j.reason);
+    assert.equal(m3u8, 2); assert.ok(sess <= 2);                       // 1 permintaan awal + 1 ulang setelah cookie diperbarui; tidak lebih
+  }
+});

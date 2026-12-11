@@ -16,3 +16,19 @@ out.n = out.i.length;
 const s = JSON.stringify(out);
 writeFileSync(new URL("../gps-worker/cctv-geo.json", import.meta.url), s);
 console.log(`cctv-geo.json: ${out.n} kamera, ${(s.length / 1024).toFixed(0)} KB`);
+
+// cctv-streams.json: alamat stream HANYA untuk kamera di atas yang bisa direkam Worker (HLS .m3u8 publik atau rute proxy internal /api/proxy/cctv/...).
+// Dibuang: URL ber-token / kedaluwarsa (token=, sig=, expires, jwt), jenis non-HLS (YouTube, MP4, ZoneMinder, embed). Dipakai gps-worker/cctvrec.js.
+const keep = new Set(out.i), streams = { v: 1, i: [], u: [] };
+for (let x = 0; x < d.count; x++) {
+  if (!keep.has(d.i[x])) continue;
+  const u = String(d.u[x] || ""), k = d.k[x];
+  if ((k !== "h" && k !== "a") || !u) continue;
+  if (/token=|[?&]t=|jwt|sig=|expires/i.test(u)) continue;
+  if (!(u.startsWith("/api/proxy/cctv") || /^https?:\/\/[^?]+\.m3u8(\?|$)/i.test(u))) continue;
+  streams.i.push(d.i[x]); streams.u.push(u);
+}
+streams.n = streams.i.length;
+const ss = JSON.stringify(streams);
+writeFileSync(new URL("../gps-worker/cctv-streams.json", import.meta.url), ss);
+console.log(`cctv-streams.json: ${streams.n} stream, ${(ss.length / 1024).toFixed(0)} KB`);

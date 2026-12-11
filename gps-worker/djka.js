@@ -23,10 +23,7 @@ function cookieJar(res) {
   const raw = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [res.headers.get("set-cookie")].filter(Boolean);
   return raw.map((c) => String(c).split(";")[0].trim()).filter((c) => c.includes("=")).join("; ");
 }
-async function timedFetch(url, init, timeoutMs) {
-  const ac = new AbortController(), t = setTimeout(() => ac.abort(), timeoutMs || FETCH_TIMEOUT_MS);
-  try { return await fetch(url, { ...init, signal: ac.signal }); } finally { clearTimeout(t); }
-}
+async function timedFetch(url, init, timeoutMs) { return fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs || FETCH_TIMEOUT_MS) }); }
 async function getSession(env, id, force) {
   const now = Date.now();
   if (!force && mem && now - mem.at < SESSION_TTL_MS) return mem.cookie;
@@ -53,7 +50,7 @@ const isJpeg = (b) => b && b.length >= 2 && b[0] === 0xff && b[1] === 0xd8;
 /** Murni: apakah isi balasan sah untuk jenis yang diminta? kind: "playlist" (butuh text) | "image" (butuh bytes) | "binary" (hanya header). */
 export function djkaValid(kind, status, ct, text, bytes) {
   ct = String(ct || "").toLowerCase();
-  if (status === 401 || status === 403) return false;
+  if (status === 401 || status === 403 || status === 502) return false;                 // ditolak WAF / gateway: coba lagi sekali dengan cookie baru
   if (status < 200 || status >= 300) return true;                         // 404/5xx: bukan tantangan WAF, laporkan apa adanya
   if (kind === "playlist") return /^#EXTM3U/.test(String(text || "").trimStart());
   if (kind === "image") return /^image\//.test(ct) ? true : isJpeg(bytes);
@@ -77,7 +74,7 @@ async function djkaGet(env, id, url, accept, kind, timeoutMs) {
   return last;
 }
 function cors(extra) {
-  return { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, OPTIONS", "access-control-allow-headers": "range, content-type", "access-control-expose-headers": "content-length, content-range", "cache-control": "no-store", ...(extra || {}) };
+  return { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, OPTIONS", "access-control-allow-headers": "range, content-type", "access-control-expose-headers": "content-length, content-range, x-djka-fallback, x-cctv-code", "cache-control": "no-store", ...(extra || {}) };
 }
 // Tulis ulang setiap URL di playlist agar segmen/playlist anak juga lewat Worker (dengan cookie + Referer yang benar).
 export function rewritePlaylist(text, baseUrl, selfOrigin, id) {
@@ -130,14 +127,47 @@ export async function djkaClip(env, id, opt) {
     return { bytes: out, segments: parts.length, reason: null };
   } catch (e) { return { bytes: null, segments: 0, reason: String((e && e.message) || e).slice(0, 80) }; }
 }
+/** Segmen .ts yang BELUM ada di seen (array kunci path), maks `max` terbaru, urut lama -> baru. Dipakai perekam sesi (cctvrec.js) tiap update GPS di radius yang sama.
+ *  Mengembalikan { segments: [{ key, bytes }], reason }. Tidak pernah melempar. */
+export async function djkaSegments(env, id, opt) {
+  opt = opt || {};
+  const max = opt.max || 4, seen = new Set(opt.seen || []), maxBytes = opt.maxBytes || 5 * 1024 * 1024, deadline = opt.deadline || Date.now() + 9000;
+  const left = () => Math.max(500, Math.min(5000, deadline - Date.now()));
+  try {
+    if (!isDjkaId(id)) return { segments: [], reason: "id tidak dikenal" };
+    let g = await djkaGet(env, id, streamUrl(id), "application/vnd.apple.mpegurl,*/*;q=0.5", "playlist", left());
+    if (!g.ok || !g.text) return { segments: [], reason: "playlist ditolak (" + (g.r && g.r.status) + ")" };
+    let pl = parseM3u8(g.text, streamUrl(id));
+    if (pl.kind === "master" && pl.variants.length && sameHostHttps(pl.variants[0].url)) {
+      g = await djkaGet(env, id, pl.variants[0].url, "application/vnd.apple.mpegurl,*/*;q=0.5", "playlist", left());
+      if (!g.ok || !g.text) return { segments: [], reason: "playlist varian ditolak" };
+      pl = parseM3u8(g.text, pl.variants[0].url);
+    }
+    if (pl.kind !== "media" || !pl.segments.length) return { segments: [], reason: pl.reason || "tanpa segmen" };
+    const keyOf = (u) => { try { const x = new URL(u); return x.pathname + x.search; } catch (e) { return u; } };
+    const fresh = pl.segments.filter((s) => sameHostHttps(s.url) && !seen.has(keyOf(s.url))).slice(-max), out = []; let used = 0;
+    for (const s of fresh) {
+      if (Date.now() >= deadline - 300) break;
+      try {
+        const r = await djkaGet(env, id, s.url, "video/mp2t,*/*;q=0.5", "binary", left());
+        if (!r.ok || !r.r.ok) break;
+        const b = new Uint8Array(await r.r.arrayBuffer());
+        if (used + b.length > maxBytes) break;
+        out.push({ key: keyOf(s.url), bytes: b }); used += b.length;
+      } catch (e) { break; }
+    }
+    return { segments: out, reason: out.length ? null : "segmen gagal diunduh" };
+  } catch (e) { return { segments: [], reason: String((e && e.message) || e).slice(0, 80) }; }
+}
 /** Cadangan bila klip gagal: n frame.jpeg berjarak gapMs. Mengembalikan array Uint8Array (bisa kosong). */
 export async function djkaSnapshotBurst(env, id, n, gapMs) {
   const out = [];
   try {
     if (!isDjkaId(id)) return out;
+    let miss = 0;
     for (let i = 0; i < (n || 3); i++) {
-      const g = await djkaGet(env, id, `${ORIGIN}/api/frame.jpeg?src=${encodeURIComponent(id)}`, "image/jpeg,image/*;q=0.8", "image", 5000).catch(() => null);
-      if (g && g.ok && g.bytes && g.bytes.length) out.push(g.bytes);
+      const g = await djkaGet(env, id, `${ORIGIN}/api/frame.jpeg?src=${encodeURIComponent(id)}`, "image/jpeg,image/*;q=0.8", "image", 6000).catch(() => null);
+      if (g && g.ok && g.bytes && g.bytes.length) { out.push(g.bytes); miss = 0; } else if (++miss >= 2) break;      // 2x gagal berturut-turut: kamera mati, jangan buang waktu cron
       if (i < (n || 3) - 1) await new Promise((r) => setTimeout(r, gapMs || 1500));
     }
   } catch (e) { /* kembalikan yang sudah ada */ }
@@ -146,7 +176,7 @@ export async function djkaSnapshotBurst(env, id, n, gapMs) {
 
 export async function handleDjka(req, env, ctx, h) {
   const url = new URL(req.url), path = url.pathname;
-  const J = (o, st) => h.jsonRes(o, st, env, req, cors());
+  const J = (o, st, extra) => h.jsonRes(o, st, env, req, cors(extra));
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors({ "access-control-max-age": "86400" }) });
   if (req.method !== "GET") return J({ ok: false, error: "method tidak didukung" }, 405);
   const gate = h.appCheck(env, req, path);
@@ -168,8 +198,10 @@ export async function handleDjka(req, env, ctx, h) {
     }
     const isList = !u || /\.m3u8(\?|$)/i.test(u);
     const g = await djkaGet(env, id, target, "application/vnd.apple.mpegurl,application/x-mpegURL,video/*;q=0.9,*/*;q=0.5", isList ? "playlist" : "binary");
-    if (!g.r.ok) return J({ ok: false, error: "stream DJKA tidak tersedia (" + g.r.status + ")" }, g.r.status === 404 ? 404 : 502);
-    if (!g.ok) return J({ ok: false, error: "DJKA menolak permintaan (Request Rejected); cookie sudah diperbarui, coba lagi" }, 502);
+    // HLS gagal (403 / 502 / WAF "Request Rejected" setelah cookie diperbarui 1x): arahkan pemutar ke endpoint snapshot DJKA (header x-djka-fallback + payload fallback).
+    const fb = (code, reason, st) => J({ ok: false, error: reason, code, upstreamStatus: st, reason, fallback: { mode: "snapshot", snapshotUrl: `${url.origin}/api/djka/snapshot?src=${encodeURIComponent(id)}`, refreshSec: 4 } }, g.r.status === 404 ? 404 : 502, { "x-djka-fallback": "snapshot", "x-cctv-code": code });
+    if (!g.r.ok) return fb(g.r.status === 403 || g.r.status === 401 ? "origin_denied" : g.r.status === 404 ? "not_found" : "origin_error", "stream DJKA tidak tersedia (HTTP " + g.r.status + ")", g.r.status);
+    if (!g.ok) return fb("html_block", "DJKA menolak permintaan (Request Rejected); cookie sudah diperbarui 1x, gunakan mode snapshot", g.r.status);
     if (isList) return new Response(rewritePlaylist(g.text, target, url.origin, id), { status: 200, headers: cors({ "content-type": "application/vnd.apple.mpegurl" }) });
     return new Response(g.r.body, { status: 200, headers: cors({ "content-type": g.r.headers.get("content-type") || "video/mp2t", "cache-control": "public, max-age=30" }) });
   } catch (e) {
