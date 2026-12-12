@@ -2,17 +2,16 @@
 //   masuk   : 3-5 segmen .ts terbaru (HLS lewat proxy internal / relay DJKA) disimpan di R2 (cctv-near/rec/<subjek>/<kamera>-<t>/NNNN.ts)
 //   di dalam: tiap update GPS di radius yang sama menambah segmen BARU (dedupe), maks 15 segmen atau ~12 MB
 //   keluar  : semua bagian digabung berurutan -> MP4 (ts2mp4) -> Telegram sendVideo (cctv_<kamera>_<waktu>.mp4, supports_streaming)
-//   cadangan: kamera tanpa .m3u8 aktif / ditolak WAF -> 6-10 frame JPEG (jeda ~800 ms, AbortSignal.timeout(6000)) -> MJPEG AVI (avi.js) -> sendVideo (.avi)
+//   cadangan: kamera tanpa .m3u8 aktif / HTTP 404, 526 / ditolak WAF -> 5 snapshot JPEG berjeda 1,5 dtk -> album Telegram sendMediaGroup
 // Bagian sementara di R2 dihapus setelah terkirim (sisa yang gagal dibersihkan pruneNearClips > 1 hari).
 import GEO_STREAMS from "./cctv-streams.json";
 import { proxyGet, internalPath, INTERNAL_ORIGIN } from "./proxyhook.js";
 import { parseM3u8 } from "./cctv.js";
 import { djkaSegments, djkaSnapshotBurst, isDjkaId } from "./djka.js";
-import { muxMjpegAvi } from "./avi.js";
-import { sendClipVideo, sendAviVideo } from "./tg-video.js";
+import { sendClipVideo, sendPhotoBurst } from "./tg-video.js";
 import { telegramConfig } from "./geo.js";
 
-export const SEG_ENTER = 4, SEG_APPEND = 3, MAX_SEGMENTS = 15, MAX_BYTES = 12 * 1024 * 1024, FRAMES_ENTER = 8, FRAMES_APPEND = 3, MAX_FRAMES = 10, FRAME_GAP_MS = 800, SEG_MAX_BYTES = 6 * 1024 * 1024;
+export const SEG_ENTER = 4, SEG_APPEND = 3, MAX_SEGMENTS = 15, MAX_BYTES = 12 * 1024 * 1024, FRAMES_ENTER = 5, FRAMES_APPEND = 2, MAX_FRAMES = 10, FRAME_GAP_MS = 1500, SEG_MAX_BYTES = 6 * 1024 * 1024;
 const slug = (s) => String(s || "x").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "x";
 const pad = (n) => String(n).padStart(4, "0");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -31,7 +30,7 @@ async function viaProxy(env, pq, kind, maxBytes) {
   const r = await proxyGet(env, pq);
   if (!r) return { ok: false, reason: "proxy internal belum terpasang" };
   const ct = (r.headers.get("content-type") || "").toLowerCase();
-  if (!r.ok) { let reason = "HTTP " + r.status; try { const j = await r.json(); reason = j.reason || j.error || reason; } catch (e) { /* bukan JSON */ } return { ok: false, status: r.status, reason }; }
+  if (!r.ok) { let reason = "HTTP " + r.status; try { const j = await r.json(); reason = "HTTP " + (j.upstreamStatus || r.status) + ": " + (j.reason || j.error || ""); } catch (e) { /* bukan JSON */ } return { ok: false, status: r.status, reason }; }
   if (kind === "text") return { ok: true, text: await r.text(), ct };
   const b = new Uint8Array(await r.arrayBuffer());
   if (b.length > maxBytes) return { ok: false, reason: "terlalu besar" };
@@ -88,7 +87,7 @@ export async function recStep(env, cam, rec, opt) {
         for (const s of r.segments) { await env.AUDIO.put(rec.prefix + pad(rec.seq++) + ".ts", s.bytes, { httpMetadata: { contentType: "video/mp2t" } }); rec.n++; rec.bytes += s.bytes.length; rec.seen.push(s.key); }
         rec.seen = rec.seen.slice(-40);
         if (r.segments.length) { rec.kind = "ts"; return { added: r.segments.length, reason: null }; }
-        reason = r.reason;
+        reason = r.reason; rec.lastReason = reason || rec.lastReason;
         if (rec.kind === "ts") return { added: 0, reason };                      // sudah punya video TS; tidak ada segmen baru kali ini
       } else if (rec.kind === "ts") return { added: 0, reason: "batas 15 segmen / 12 MB tercapai" };
     }
@@ -98,6 +97,7 @@ export async function recStep(env, cam, rec, opt) {
     const frames = await collectFrames(env, cam, want, FRAME_GAP_MS);
     for (const f of frames) { await env.AUDIO.put(rec.prefix + pad(rec.seq++) + ".jpg", f, { httpMetadata: { contentType: "image/jpeg" } }); rec.n++; rec.bytes += f.length; }
     if (frames.length) rec.kind = "jpg";
+    if (!frames.length) rec.lastReason = (reason ? reason + "; " : "") + "snapshot: tidak ada gambar";
     return { added: frames.length, reason: frames.length ? null : (reason || "kamera tidak memberi stream maupun gambar") };
   } catch (e) { return { added: 0, reason: String((e && e.message) || e).slice(0, 80) }; }
 }
@@ -115,11 +115,9 @@ export async function recFinish(env, rec, meta) {
     if (!parts.length) return { ok: false, kind: null, reason: "bagian rekaman hilang" };
     const cfg = telegramConfig(env); if (cfg.missing && cfg.missing.length) return { ok: false, kind: null, reason: "Telegram belum dikonfigurasi" };
     const tg = { token: cfg.token, ids: cfg.ids };
-    if (rec.kind === "jpg") {
-      const avi = muxMjpegAvi(parts, { fps: 2.5 });
-      if (!avi) return { ok: false, kind: "jpg", reason: "frame bukan JPEG yang sah" };
-      const r = await sendAviVideo(tg, avi.bytes, meta.baseName, meta.caption + `\n🎞️ ${avi.frames} frame (AVI ~${avi.durationSec} dtk)`, avi, { html: true });
-      return { ok: r.ok, kind: "jpg", reason: r.ok ? null : "Telegram menolak video" };
+    if (rec.kind === "jpg") {                                                  // album 5 snapshot (sendMediaGroup)
+      const r = await sendPhotoBurst(tg, parts, meta.caption + `\n📸 ${parts.length} snapshot (jeda 1,5 dtk)`, { html: true });
+      return { ok: r.ok, kind: "jpg", reason: r.ok ? null : "Telegram menolak album" };
     }
     let total = 0; for (const p of parts) total += p.length;
     const bytes = new Uint8Array(total); let off = 0; for (const p of parts) { bytes.set(p, off); off += p.length; }

@@ -28,7 +28,7 @@ import { replayGuard } from "./replay.js";
 import { engineTick, engineView } from "./engine.js";
 import { guardFix } from "./gpsguard.js";
 import { getLock, setLock, parkingLockTick } from "./parkinglock.js";
-import { captureTick, pruneCaptures, getCaptureStatus, setCaptureMode, CAPTURE_MODES } from "./cctv.js";   // v4.2.10 Geofence-Triggered CCTV Capture
+import { captureTick, pruneCaptures, getCaptureStatus, setCaptureMode, CAPTURE_MODES, setAutoSwitch, getAutoSwitches } from "./cctv.js";   // v4.2.10 Geofence-Triggered CCTV Capture
 import { bioStatus, bioRegisterOptions, bioRegisterVerify, bioChallenge, bioDelete, bioVerifyAssertion } from "./biometric.js";
 import { rangeFromParams, dayStartMs, distM, parsePortalTrack, mergePoints, summarize, downsample, logTrackPoint, dbPoints, kmFromDb, dailyKm, pruneTrack, rideTransition, rideLive, tripTick, listTrips, tripTotals } from "./track.js";
 
@@ -1126,11 +1126,18 @@ export async function handleIop(req, env, ctx) {
     return reply(env, req, { ok: true, lock });
   });
   if (path === "/api/device/cctv-capture") return wrap(req, env, req.method !== "GET", async (who) => {      // Rekam CCTV Otomatis: GET status (+5 log terakhir tanpa URL/kunci R2) | POST { mode: off|parking_or_sos|always_moving }
-    if (req.method === "GET") return reply(env, req, { ok: true, capture: await getCaptureStatus(env, true) });
+    if (req.method === "GET") return reply(env, req, { ok: true, capture: { ...(await getCaptureStatus(env, true)), auto: await getAutoSwitches(env) } });
     if (req.method !== "POST") throw fail(405, "gunakan GET/POST", "method");
     if (!CMD_ROLES(env, who)) throw fail(403, "akun ini tidak boleh mengubah Rekam CCTV Otomatis", "forbidden_role");
     await rateLimit(env, "who:cctvcap:" + who.email, 10, 60);
-    const b = await readJson(req), mode = String(b.mode || "");
+    const b = await readJson(req);
+    if (b.mode === undefined && (typeof b.motor === "boolean" || typeof b.family === "boolean")) {        // sakelar rekam otomatis dekat-CCTV: { motor?: bool, family?: bool }
+      if (typeof b.motor === "boolean") await setAutoSwitch(env, "motor", b.motor);
+      if (typeof b.family === "boolean") await setAutoSwitch(env, "family", b.family);
+      await securityAudit(env, req, who, "cctv_auto_switch", true, { motor: b.motor, family: b.family });
+      return reply(env, req, { ok: true, capture: { ...(await getCaptureStatus(env, true)), auto: await getAutoSwitches(env) } });
+    }
+    const mode = String(b.mode || "");
     if (!CAPTURE_MODES.includes(mode)) throw fail(400, "mode harus off, parking_or_sos, atau always_moving", "bad_body");
     await setCaptureMode(env, who, mode);
     await securityAudit(env, req, who, "cctv_capture_mode", true, { mode });

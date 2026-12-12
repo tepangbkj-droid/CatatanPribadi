@@ -7,7 +7,7 @@
 //         /api/proxy/cctv/bali/...               -> https://transcode.baliprov.go.id/...   (prefix "/bali" dibuang)
 //         /api/proxy/cctv/asahan/...             -> https://cctv.asahankab.go.id/...       (prefix "/asahan" dibuang)
 //         /api/proxy/cctv/binamarga-tol-cctv/... -> https://jmlive.jasamarga.com/...       (prefix dibuang)
-//         prefix lain                            -> https://atcsindonesia.com/api/proxy/cctv/<prefix>/... (cadangan: atcsindonesia.info)
+//         prefix lain                            -> https://atcsindonesia.com/api/proxy/cctv/<prefix>/... (satu-satunya upstream bawaan; domain lama .info dialihkan ke .com)
 //       Prefix yang dipetakan juga punya cadangan: path asli di atcsindonesia.com/.info bila upstream khusus gagal.
 //       Pemetaan bisa ditambah lewat variabel CCTV_PREFIX_MAP (JSON {"prefix":"https://host"}).
 //   GET /api/proxy/cctv?url=<URL penuh, atau path relatif "/api/...">
@@ -47,7 +47,8 @@ import { handleTrafficTile, handleTrafficStatus, handleCorridorCheck } from "./t
 import { handleSnapRoads } from "./snap.js";
 import { handleDjka } from "./djka.js";
 import { setProxyGet, INTERNAL_ORIGIN } from "./proxyhook.js";
-import { ProxyError, codeFromStatus, isTimeoutErr, preferHttp, fetchUpstream as fetchUp, rewriteM3u8 as rewriteM3u8Core } from "./proxyfetch.js";
+import { ProxyError, codeFromStatus, isTimeoutErr, preferHttp, fixLegacyHost, fetchUpstream as fetchUp, rewriteM3u8 as rewriteM3u8Core } from "./proxyfetch.js";
+import { cachedBalitower, resolveBalitower } from "./atcsresolve.js";
 import { handleTelegramWebhook, handleTelegramSetup } from "./telegram.js";
 import { withFirebaseEnv, fcmDiagnose, serviceAccount } from "./fcm.js";
 import { handleIop, handleCompat, iopTick, iopPrimary } from "./iopgps.js";
@@ -163,7 +164,7 @@ function hostBlocked(hostname) {
 }
 // Cadangan bila CCTV_PROXY_HOSTS di wrangler.toml kosong. (Isi wrangler.toml, bila ada, yang dipakai.)
 const DEFAULT_PROXY_HOSTS = [
-  "atcsindonesia.com", "atcsindonesia.info", "balitower.co.id", "jasamarga.com",
+  "atcsindonesia.com", "balitower.co.id", "jasamarga.com",
   "pelindung.bandung.go.id", "transcode.baliprov.go.id", "cctv.asahankab.go.id",
 ];
 // Wildcard subdomain bawaan: SELALU aktif (digabung dengan CCTV_PROXY_HOSTS), supaya CDN/subdomain dinamis
@@ -195,7 +196,7 @@ const PREFIX_UPSTREAMS = {
   asahan: "https://cctv.asahankab.go.id",
   "binamarga-tol-cctv": "https://jmlive.jasamarga.com",
 };
-const DEFAULT_UPSTREAMS = ["https://atcsindonesia.com", "https://atcsindonesia.info"];
+const DEFAULT_UPSTREAMS = ["https://atcsindonesia.com"];
 function prefixMap(env) {
   const m = { ...PREFIX_UPSTREAMS };
   if (env.CCTV_PREFIX_MAP) { try { Object.assign(m, JSON.parse(env.CCTV_PREFIX_MAP)); } catch (e) { /* JSON salah: abaikan */ } }
@@ -211,11 +212,11 @@ function stripCacheBust(s) {
 }
 // pathQuery = "/api/proxy/cctv/<prefix>/<sisa>?query" (atau path relatif lain). Hasil: daftar URL upstream yang dicoba berurutan:
 //   1) prefix terpetakan  -> upstream khusus dengan prefix DIBUANG
-//   2) cadangan           -> atcsindonesia.com lalu .info dengan path ASLI (prefix tetap ada, itulah bentuk API ATCS)
+//   2) cadangan           -> atcsindonesia.com dengan path ASLI (prefix tetap ada, itulah bentuk API ATCS)
 function upstreamCandidates(env, pathQuery) {
   const pq = stripCacheBust(pathQuery);
   const out = [];
-  const add = (b, p) => { try { const u = new URL(p, b); if (!out.some((x) => x.href === u.href)) out.push(u); } catch (e) { /* abaikan */ } };
+  const add = (b, p) => { try { const u = fixLegacyHost(new URL(p, b)); if (!out.some((x) => x.href === u.href)) out.push(u); } catch (e) { /* abaikan */ } };
   const m = pq.match(/^\/api\/proxy\/cctv\/([^\/?#]+)(\/[^?#]*)?(\?[^#]*)?/);
   if (m) {
     let key = m[1];
@@ -258,7 +259,7 @@ function headerProfiles(env, target) {
     list.push(origin ? { name: k, origin, referer: origin + "/" } : { name: "none", origin: "", referer: "" });
   };
   if (env.CCTV_REFERER) { try { add(new URL(env.CCTV_REFERER).origin); } catch (e) { /* abaikan */ } }
-  if (/(^|\.)atcsindonesia\.(info|com)$/i.test(host)) add(target.origin);
+  if (/(^|\.)atcsindonesia\.com$/i.test(host)) { seen.add("atcs-cctv"); list.push({ name: "atcs-cctv", origin: "https://atcsindonesia.com", referer: "https://atcsindonesia.com/cctv" }); add(target.origin); }
   SOURCE_ORIGINS.forEach((s) => { if (s[0].test(host)) s[1].forEach(add); });
   add(target.origin);
   const root = rootDomain(host);
@@ -331,19 +332,20 @@ function jsonMediaUrl(text, baseUrl) {
 }
 
 // Coba tiap kandidat upstream dengan profil Referer/Origin berurutan. Hasil: { res, finalU, usedRef } atau { err }.
-async function fetchFirst(req, env, self, cands) {
+async function fetchFirst(req, env, self, cands, ov) {
   let lastErr = null;
   for (const target of cands) {
     if (!/^https?:$/.test(target.protocol)) { lastErr = new ProxyError(400, "hanya http/https"); continue; }
     if (target.host === self.host) { lastErr = new ProxyError(400, "tidak boleh memproxy dirinya sendiri"); continue; }
     if (hostBlocked(target.hostname)) { lastErr = new ProxyError(403, "host diblokir: " + target.hostname, { code: "blocked_host" }); continue; }
     if (!hostAllowed(env, target.hostname)) { lastErr = new ProxyError(403, "host tidak ada di daftar CCTV_PROXY_HOSTS: " + target.hostname, { code: "blocked_host" }); continue; }
-    for (const pf of headerProfiles(env, target)) {
+    for (const pf of (ov ? [ov] : headerProfiles(env, target))) {
       let retry = false;
       try {
         const r = await fetchUp(target, upstreamHeaders(req, pf), UPSTREAM_TIMEOUT_MS, env, { hostBlocked, hostAllowed });
         const rct = (r.res.headers.get("content-type") || "").toLowerCase();
-        if ((r.res.ok || r.res.status === 206) && !/text\/html/.test(rct)) {
+        const htmlOk = /\.m3u8?$/i.test(r.url.pathname);                      // path .m3u8 yang dibalas HTML: baca dulu, mungkin redirect/pembungkus berisi alamat .m3u8 asli (handleProxy)
+        if ((r.res.ok || r.res.status === 206) && (!/text\/html/.test(rct) || htmlOk)) {
           rememberProfile(target.hostname.toLowerCase(), pf.name);
           return { res: r.res, finalU: r.url, usedRef: pf.name };
         }
@@ -378,18 +380,29 @@ async function handleProxy(req, env) {
     else {
       const raw = self.searchParams.get("url") || "";
       if (!raw || raw.length > MAX_URL_LEN) return jsonRes({ ok: false, error: "parameter url kosong atau terlalu panjang" }, 400, env, req);
-      cands = raw.charAt(0) === "/" ? upstreamCandidates(env, raw) : [new URL(raw)];
+      cands = raw.charAt(0) === "/" ? upstreamCandidates(env, raw) : [fixLegacyHost(new URL(raw))];
     }
   } catch (e) { return jsonRes({ ok: false, error: "alamat tidak valid" }, 400, env, req); }
   if (!cands.length) return jsonRes({ ok: false, error: "alamat tidak valid" }, 400, env, req);
 
-  // 2) ambil dari upstream; respons JSON yang memuat alamat media diikuti (maks 2 lompatan)
-  for (let depth = 0; depth < 3; depth++) {
-    const f = await fetchFirst(req, env, self, cands);
+  // Kamera Balitower (ATCS) yang idnya sudah tidak ada di atcsindonesia.com (404): alamat .m3u8 aktual diambil dari direktori CCTV Jakarta, dipetakan 6 jam (atcsresolve.js).
+  const bm = (self.pathname.match(/^\/api\/proxy\/cctv\/balitower-m\/(\d{1,8})(?:[/?#]|$)/) || [])[1] || null;
+  let resolved = false, retried = false, ov = null, resolveNote = "";
+  if (bm) { const c = await cachedBalitower(env, bm).catch(() => null); if (c) { try { cands = [fixLegacyHost(new URL(c))]; resolved = true; } catch (e) { /* abaikan */ } } }
+
+  // 2) ambil dari upstream; respons JSON/HTML yang memuat alamat media diikuti (maks 3 lompatan); 1x ulang dengan Referer /cctv bila isinya bukan playlist
+  for (let depth = 0; depth < 5; depth++) {
+    const f = await fetchFirst(req, env, self, cands, ov);
+    if (f.err && bm && !resolved && f.err.upstreamStatus === 404) {
+      resolved = true;
+      const r = await resolveBalitower(env, bm).catch(() => null);
+      if (r && r.url) { try { cands = [fixLegacyHost(new URL(r.url))]; continue; } catch (e) { /* jatuh ke galat */ } }
+      resolveNote = " (id balitower-m/" + bm + " tidak ditemukan di direktori ATCS)";
+    }
     if (f.err) {
       let st = f.err.status >= 400 && f.err.status < 600 ? f.err.status : 502;
       if (st >= 520 && st <= 530) st = 502;                       // kode 52x milik Cloudflare: jangan dikirim apa adanya (bisa diganti halaman galat edge); rinciannya ada di JSON (code/upstreamStatus)
-      const ex = f.err;
+      const ex = f.err; if (resolveNote) { ex.message += resolveNote; ex.reason = (ex.reason || "") + resolveNote; }
       return jsonRes({ ok: false, error: ex.message || "gagal memproxy", code: ex.code || codeFromStatus(st), upstreamStatus: ex.upstreamStatus != null ? ex.upstreamStatus : null, reason: ex.reason || ex.message || "gagal memproxy" }, st, env, req, { "x-cctv-upstream": String(ex.upstreamStatus != null ? ex.upstreamStatus : st), "x-cctv-code": String(ex.code || "") });
     }
     const res = f.res, finalUrl = f.finalU.href, finalPath = f.finalU.pathname;
@@ -418,14 +431,27 @@ async function handleProxy(req, env) {
     const head = new TextDecoder().decode(buf.slice(0, 16)).replace(/^\uFEFF/, "").trimStart();
     if (looksM3u8 || head.startsWith("#EXTM3U")) {
       const text = new TextDecoder().decode(buf);
-      if (!text.trimStart().replace(/^\uFEFF/, "").startsWith("#EXTM3U")) return jsonRes({ ok: false, error: "isi bukan playlist HLS yang valid" }, 502, env, req);
+      const body = text.trimStart().replace(/^\uFEFF/, "");
+      if (!body.startsWith("#EXTM3U")) {
+        // JSON pembungkus { url: "..." } atau HTML redirect: ambil alamat .m3u8 aslinya; selain itu ulangi 1x dengan Referer https://atcsindonesia.com/cctv
+        let next = null;
+        if (/^[\[{]/.test(body)) next = jsonMediaUrl(body, finalUrl).url;
+        else {
+          const m = body.match(/https?:\/\/[^\s"'<>\\]+?\.m3u8[^\s"'<>\\]*/i) || body.match(/(?:src|href|url|location(?:\.href)?)\s*[=:]\s*["'](\/[^"'\s]+\.m3u8[^"'\s]*)["']/i);
+          if (m) { try { next = new URL(m[1] || m[0], finalUrl).href; } catch (e) { /* abaikan */ } }
+        }
+        if (next && next !== finalUrl) { try { cands = [fixLegacyHost(new URL(next))]; continue; } catch (e) { /* jatuh ke ulang/galat */ } }
+        if (!retried) { retried = true; ov = { name: "atcs-cctv-retry", origin: "https://atcsindonesia.com", referer: "https://atcsindonesia.com/cctv" }; continue; }
+        const hint = body.slice(0, 60).replace(/\s+/g, " ");
+        return jsonRes({ ok: false, error: "isi bukan playlist HLS yang valid (" + hint + ")", code: "bad_stream", upstreamStatus: res.status, reason: "isi bukan playlist HLS yang valid: " + hint }, 502, env, req);
+      }
       out["content-type"] = "application/vnd.apple.mpegurl";
       out["cache-control"] = "no-store";
       return new Response(rewriteM3u8(text, finalUrl, self.origin, env), { status: 200, headers: out });
     }
     if (/json/.test(ct) || /^[\[{]/.test(head)) {
       const j = jsonMediaUrl(new TextDecoder().decode(buf), finalUrl);
-      if (j.url && depth < 2) { try { cands = [new URL(j.url)]; continue; } catch (e) { /* jatuh ke pesan galat */ } }
+      if (j.url && depth < 3) { try { cands = [fixLegacyHost(new URL(j.url))]; continue; } catch (e) { /* jatuh ke pesan galat */ } }
       return jsonRes({ ok: false, error: "server kamera membalas JSON" + (j.url ? " (terlalu banyak lompatan)" : " tanpa alamat stream") + (j.msg ? ": " + j.msg.slice(0, 120) : "") + " [" + f.finalU.host + "]" }, 502, env, req, { "x-cctv-upstream": String(res.status) });
     }
     const imgType = sniffImage(buf);
@@ -435,7 +461,7 @@ async function handleProxy(req, env) {
     out["cache-control"] = "no-store";
     return new Response(buf, { status: res.status, headers: out });
   }
-  return jsonRes({ ok: false, error: "terlalu banyak lompatan respons JSON" }, 508, env, req);
+  return jsonRes({ ok: false, error: "terlalu banyak lompatan respons", code: "bad_redirect" }, 508, env, req);
 }
 
 // Perekam di cron (cctvrec.js) memakai handler yang sama lewat proxyhook.js.

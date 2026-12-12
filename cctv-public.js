@@ -378,7 +378,12 @@
       var every = mode === 'snapshot' ? 4000 : 5000;
       function load() { if (img && cam.snapshotUrl) img.src = cam.snapshotUrl + '&t=' + Date.now(); }
       img.onload = function () { note.textContent = (mode === 'snapshot' ? 'Mode Snapshot' : 'Pratinjau snapshot') + ' • ' + new Date().toLocaleTimeString('id-ID'); };
-      img.onerror = function () { note.textContent = 'Gambar belum tersedia (kamera/WAF menolak). Mencoba lagi otomatis…'; };
+      img.onerror = function () {
+        note.textContent = 'Gambar belum tersedia. Mencoba lagi otomatis…';
+        try {       // ambil penyebab dari JSON galat Worker (code / upstreamStatus / reason) agar tidak hanya "WAF menolak"
+          fetch(cam.snapshotUrl + '&t=' + Date.now()).then(function (r) { return r.ok ? null : r.json(); }).then(function (j) { if (j && note) note.textContent = 'Gambar belum tersedia: ' + (j.reason || j.error || 'ditolak') + codeTag(j) + '. Mencoba lagi otomatis…'; }).catch(function () {});
+        } catch (e) {}
+      };
       load(); timer = setInterval(function () { if (!document.hidden) load(); }, every);
       var play = btn(mode === 'snapshot' ? '↻ Coba putar video lagi' : '▶ Putar video langsung', function () { video(); });
       box.appendChild(actions(cam, [play]));

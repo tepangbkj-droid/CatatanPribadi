@@ -14,13 +14,13 @@
 // =====================================================================================
 import GEO from "./cctv-geo.json";
 import { telegram, telegramConfig } from "./geo.js";
-import { proximityClip, readStoredClip, deleteStoredClip } from "./cctv.js";
+import { proximityClip, readStoredClip, deleteStoredClip, getAutoSwitch } from "./cctv.js";
 import { sendClipVideo } from "./tg-video.js";
 import { DJKA_CAMERAS } from "./djka.js";
 import { recStep, recFinish, newRec } from "./cctvrec.js";
 import { smoothFix, HARD_REJECT } from "./gpsfix.js";
 
-const R_DEFAULT = 30, R_DJKA_DEFAULT = 150, LEAVE_EXTRA_M = 120, PEND_MAX_MS = 12 * 60000, NOTIFY_CD_MS = 10 * 60000;   // 60 m CCTV jalan/ATCS, 150 m stasiun DJKA; 1 rekaman / 10 menit per (subjek, kamera)
+const R_DEFAULT = 60, R_DJKA_DEFAULT = 150, LEAVE_EXTRA_M = 120, PEND_MAX_MS = 12 * 60000, NOTIFY_CD_MS = 10 * 60000;   // 60 m CCTV jalan/ATCS, 150 m stasiun DJKA; 1 rekaman / 10 menit per (subjek, kamera)
 const CLIP_OPT = { maxSegments: 4, maxBytes: 5 * 1024 * 1024 };                                                       // 3-4 segmen .ts terbaru (~10-12 dtk)
 const MAX_FIX_ACC_M = 80, MAX_FIX_AGE_MS = 180000, MAX_SEG_MS = 4 * 60000, MAX_KMH = 200, MIN_GAP_MS = 20000, MAX_CAMS = 2, MAX_PEND = 6;
 const APP_URL_DEFAULT = "https://tepangbkj-droid.github.io/CatatanPribadi/";
@@ -126,7 +126,8 @@ export async function cctvProximityTick(env, ent) {
     // 1) mendekati / melintas kamera baru
     st.in = st.in || {};
     const fresh = camerasNear(seg, cur, R, Rd).filter((c) => now - (st.cd[c.id] || 0) > NOTIFY_CD_MS && !st.in[c.id]).slice(0, MAX_CAMS);   // kamera yang sudah "di dalam radius" (mis. motor parkir) tidak memicu ulang tiap 15 menit
-    if (fresh.length && Object.keys(st.pend).length < MAX_PEND) {
+    const captureOn = await getAutoSwitch(env, ent.kind === "vehicle" ? "motor" : "family");        // auto_cctv_capture_motor / auto_cctv_capture_family (D1 kv; bawaan ON)
+    if (fresh.length && captureOn && Object.keys(st.pend).length < MAX_PEND) {
       const lines = [], buttons = [], kind = ent.kind === "vehicle" ? "🏍️" : "👤";
       const jobs = fresh.map((c) => {
         st.cd[c.id] = now;
@@ -135,7 +136,10 @@ export async function cctvProximityTick(env, ent) {
         lines.push(`${c.djka ? "🚆" : "📹"} <b>${esc(c.title)}</b> · ±${Math.round(c.d)} m${c.djka ? " (Stasiun DJKA)" : ""}`);
         buttons.push([{ text: "📹 Cek CCTV Live: " + c.title.slice(0, 28), url: appLink(env, c.lat, c.lng) }]);
         // Rekam mandiri sejak masuk radius (semua kamera aktif, termasuk ATCS/JakCCTV/DJKA): segmen HLS -> R2; tanpa HLS -> frame JPEG (AVI)
-        return recStep(env, { id: c.id, djka: !!c.djka, djkaId: c.djkaId }, rec, { first: true, deadline: Date.now() + 9000 }).then((r) => { res.near.push({ id: c.id, d: Math.round(c.d), djka: !!c.djka, rec: rec.kind || "none", n: rec.n, reason: r.reason || undefined }); });
+        const camRef = { id: c.id, djka: !!c.djka, djkaId: c.djkaId };
+        return recStep(env, camRef, rec, { first: true, deadline: Date.now() + 9000 })
+          .then(async (r) => { if (!rec.n) { await new Promise((ok) => setTimeout(ok, 1500)); r = await recStep(env, camRef, rec, { first: true, deadline: Date.now() + 9000 }); } return r; })      // HLS dan snapshot sama-sama gagal: 1x ulang
+          .then((r) => { res.near.push({ id: c.id, d: Math.round(c.d), djka: !!c.djka, rec: rec.kind || "none", n: rec.n, reason: r.reason || undefined }); });
       });
       await Promise.all(jobs);
       buttons.push([{ text: "🗺️ Buka Peta", url: `https://maps.google.com/?q=${lat.toFixed(6)},${lng.toFixed(6)}` }]);
@@ -143,7 +147,7 @@ export async function cctvProximityTick(env, ent) {
     }
 
     // 2) masih di radius -> tambah segmen/frame baru (1 kamera per siklus); sudah menjauh -> gabungkan semua bagian dan kirim video
-    let appendBudget = 1;
+    let appendBudget = captureOn ? 1 : 0;
     for (const key of Object.keys(st.pend)) {
       const p = st.pend[key], d = haversine(lat, lng, p.la, p.ln);
       if (p.minD === undefined || d < p.minD) p.minD = Math.round(d);
@@ -161,9 +165,9 @@ export async function cctvProximityTick(env, ent) {
         try { const bytes = await readStoredClip(env, p.clip); if (bytes) sent = await sendClip(env, bytes, `cctv_${String(key).replace(/[^a-z0-9]+/gi, "-").slice(0, 40)}_${p.t}`, cap); } catch (e) { console.error("cctv-near clip", e && e.message); }
         await deleteStoredClip(env, p.clip);
       } else if (p.rec) {                                                             // sesi berjalan tetapi kamera tak memberi video maupun gambar
-        why = "kamera tidak memberi stream maupun gambar (offline / ditolak WAF)";
+        why = p.rec.lastReason || "kamera tidak memberi stream maupun gambar";
       }
-      if (!sent) await telegram(env, `📹 ${who2} sudah menjauh dari <b>${esc(p.title)}</b>.\n⚠️ Rekaman tidak berhasil dikirim${why ? ": " + esc(why) : ""}.`, { html: true, buttons: [[{ text: "📹 Cek CCTV Live", url: appLink(env, p.la, p.ln) }]] }).catch(() => {});
+      if (!sent) await telegram(env, `📹 ${who2} sudah menjauh dari <b>${esc(p.title)}</b>.\n⚠️ Rekaman (video HLS dan snapshot) gagal setelah 1x ulang${why ? ": " + esc(why) : ""}.`, { html: true, buttons: [[{ text: "📹 Cek CCTV Live", url: appLink(env, p.la, p.ln) }]] }).catch(() => {});
       res.gone.push({ id: key, clip: sent });
     }
 

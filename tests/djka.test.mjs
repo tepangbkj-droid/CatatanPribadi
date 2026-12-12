@@ -6,7 +6,7 @@ if(L.some(l=>l.startsWith("#EXT-X-STREAM-INF"))){const v=[];for(let i=0;i<L.leng
 return{kind:"media",segments:L.filter(l=>!l.startsWith("#")).map(l=>({url:abs(l)}))}}`;
 const M = await loadSet({ "index.mjs": STUB_INDEX, "cctv.mjs": STUB_CCTV,
   "djka.mjs": ["gps-worker/djka.js", [['import DJKA from "./djka-stations.json";', `import { readFileSync } from "node:fs"; const DJKA = JSON.parse(readFileSync(${JSON.stringify(JSON_PATH)}, "utf8"));`], ['"./index.js"', '"./index.mjs"'], ['"./cctv.js"', '"./cctv.mjs"']]] }, "djka.mjs");
-const { handleDjka, rewritePlaylist, DJKA_STATIONS, djkaClip, djkaSnapshotBurst, djkaValid, DJKA_CAMERAS } = M;
+const { handleDjka, rewritePlaylist, DJKA_STATIONS, djkaClip, djkaSnapshotBurst, djkaValid, DJKA_CAMERAS, _resetSession, mergeCookies } = M;
 const H = { appCheck: () => null, jsonRes: (o, st, env, req, extra) => new Response(JSON.stringify(o), { status: st, headers: { "content-type": "application/json", ...(extra || {}) } }) };
 const GAMBIR_ID = "Peron 1/2", ID = "Manggarai-102", ORIGIN = "https://worker.test";
 const mkReq = (path) => new Request(ORIGIN + path, { headers: { origin: "https://app.test" } });
@@ -86,4 +86,26 @@ test("HLS DJKA 403/502/html: cookie diperbarui TEPAT 1x, lalu balas 502 dengan h
     assert.equal(r.status, 502); assert.equal(r.headers.get("x-djka-fallback"), "snapshot"); assert.equal(j.fallback.mode, "snapshot"); assert.match(j.fallback.snapshotUrl, /\/api\/djka\/snapshot\?src=/); assert.ok(j.code && j.reason);
     assert.equal(m3u8, 2); assert.ok(sess <= 2);                       // 1 permintaan awal + 1 ulang setelah cookie diperbarui; tidak lebih
   }
+});
+
+test("cookie sesi disimpan di Cache API 10 menit; dipakai ulang setelah memori kosong; soft-block (200 text/html) menghapus cache lalu mengambil cookie baru 1x", async () => {
+  const store = new Map(); globalThis.caches = { default: { match: async (k) => store.has(k) ? store.get(k).clone() : undefined, put: async (k, r) => { store.set(k, r); }, delete: async (k) => store.delete(k) } };
+  try {
+    _resetSession(); if (globalThis.__kv) globalThis.__kv.clear(); let sess = 0, frames = 0, last = null;
+    globalThis.fetch = async (url, init) => { url = String(url);
+      if (url.includes("/stream.html")) { sess++; return new Response("x", { headers: [["set-cookie", "TS01481f97abc=s" + sess + "; Path=/"]] }); }
+      if (url.includes("frame.jpeg")) { frames++; last = init.headers; return (sess < 2 && frames === 2) ? new Response("<html><title>Request Rejected</title></html>", { status: 200, headers: { "content-type": "text/html" } }) : new Response(new Uint8Array([0xff, 0xd8, 1]), { headers: { "content-type": "image/jpeg" } }); }
+      return new Response("?", { status: 404 }); };
+    const snap = () => handleDjka(mkReq("/api/djka/snapshot?src=" + ID), {}, null, H);
+    assert.equal((await snap()).status, 200); assert.equal(sess, 1); const cached = store.get("https://djka-session.internal/cookie"); assert.ok(cached); assert.match(cached.headers.get("cache-control"), /max-age=600/);
+    assert.equal(last.cookie, "TS01481f97abc=s1"); assert.equal(last.referer, "https://cctv-stasiun.kemenhub.go.id/stream.html?src=" + ID); assert.match(last["user-agent"], /Android.*Chrome/);
+    _resetSession(); assert.equal((await snap()).status, 200);                       // memori kosong: cookie dari Cache API (tidak ambil stream.html lagi)... frame ke-2 = soft-block -> cache dihapus, cookie baru 1x
+    assert.equal(sess, 2); assert.equal(last.cookie, "TS01481f97abc=s2"); assert.match(store.get("https://djka-session.internal/cookie").headers.get("cache-control"), /max-age=600/);
+    assert.equal(mergeCookies("a=1; TS01=old", new Response("", { headers: [["set-cookie", "TS01=new; Path=/"]] })), "a=1; TS01=new");
+  } finally { delete globalThis.caches; _resetSession(); }
+});
+test("snapshot DJKA gagal (soft-block berulang): galat JSON memuat code, upstreamStatus, reason dengan cuplikan judul 'Request Rejected'", async () => {
+  _resetSession(); if (globalThis.__kv) globalThis.__kv.clear(); globalThis.fetch = async (url) => String(url).includes("/stream.html") ? new Response("x", { headers: [["set-cookie", "TS01481f97abc=z; Path=/"]] }) : new Response("<html><title>Request Rejected</title></html>", { status: 200, headers: { "content-type": "text/html" } });
+  const r = await handleDjka(mkReq("/api/djka/snapshot?src=" + ID), {}, null, H), j = await r.json();
+  assert.equal(r.status, 502); assert.equal(j.code, "html_block"); assert.equal(j.upstreamStatus, 200); assert.match(j.reason, /text\/html/); assert.match(j.reason, /Request Rejected/);
 });

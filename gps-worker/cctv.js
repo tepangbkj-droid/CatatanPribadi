@@ -763,6 +763,25 @@ async function ensureCaptureTable(env) {
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ccl_time ON cctv_capture_logs(created_at DESC)").run();
   capTblReady = true;
 }
+// Sakelar Rekam CCTV Otomatis per subjek (D1 kv): auto_cctv_capture_motor / auto_cctv_capture_family. Tidak ada nilai = ON (bawaan).
+export const AUTO_SWITCH_KEYS = { motor: "auto_cctv_capture_motor", family: "auto_cctv_capture_family" };
+const swMemo = new Map();
+export async function getAutoSwitch(env, which) {
+  const key = AUTO_SWITCH_KEYS[which]; if (!key) return true;
+  const m = swMemo.get(key); if (m && Date.now() - m.t < 60000) return m.v;
+  let on = true;
+  try {
+    const row = await env.DB.prepare("SELECT v FROM kv WHERE k=?").bind(key).first();
+    if (row && row.v != null) { let v = row.v; try { v = JSON.parse(v); } catch (e) { /* nilai polos */ } on = !(v === false || v === 0 || /^(false|off|0|no)$/i.test(String(v))); }
+  } catch (e) { /* tabel belum ada: ON */ }
+  swMemo.set(key, { v: on, t: Date.now() }); return on;
+}
+export async function setAutoSwitch(env, which, on) {
+  const key = AUTO_SWITCH_KEYS[which]; if (!key) throw capErr(400, "bad_switch", "sakelar harus motor atau family");
+  await env.DB.prepare("INSERT INTO kv(k,v,updated_at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at").bind(key, JSON.stringify(!!on), Date.now()).run();
+  swMemo.delete(key); return !!on;
+}
+export async function getAutoSwitches(env) { return { motor: await getAutoSwitch(env, "motor"), family: await getAutoSwitch(env, "family") }; }
 export async function getCaptureMode(env) {
   try {
     const row = await env.DB.prepare("SELECT v FROM kv WHERE k=?").bind(CAP_KV_MODE).first();
