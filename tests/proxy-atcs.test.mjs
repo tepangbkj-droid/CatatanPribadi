@@ -13,7 +13,15 @@ for (const m of src.matchAll(/^import\s+(.+?)\s+from\s+"\.\/([\w-]+\.js)";$/gm))
 mods["proxyhook.mjs"] = ["gps-worker/proxyhook.js", []];
 mods["proxyfetch.mjs"] = ["gps-worker/proxyfetch.js", []]; mods["atcsresolve.mjs"] = ["gps-worker/atcsresolve.js", []];
 mods["entry.mjs"] = ["gps-worker/entry.js", rep];
-const E = await loadSet(mods, "entry.mjs"), env = { ALLOW_ORIGIN: "https://app.test" };
+// perekam sungguhan (cctvrec.js) di instance proxyhook yang sama dengan entry.js; modul lain ditiru
+mods["parse.mjs"] = `export function parseM3u8(text, base){const L=String(text||"").split(/\\r?\\n/).map(s=>s.trim()).filter(Boolean);if(!L.length||!L[0].startsWith("#EXTM3U"))return{kind:"invalid"};return{kind:"media",segments:L.filter(l=>!l.startsWith("#")).map(l=>({url:new URL(l,base).toString()}))}}`;
+mods["streams2.mjs"] = `export default { i: ["bt1", "bt502"], u: ["/api/proxy/cctv/balitower-m/263", "/api/proxy/cctv/balitower-m/777"] };`;
+mods["djkastub.mjs"] = `export async function djkaSegments(){return{segments:[],reason:"x"}} export async function djkaSnapshotBurst(){return[]} export function isDjkaId(){return false}`;
+mods["tgstub.mjs"] = `export async function sendClipVideo(){return{ok:true}} export async function sendPhotoBurst(){return{ok:true}}`;
+mods["geostub.mjs"] = `export function telegramConfig(){return{missing:[],token:"t",ids:["1"]}}`;
+mods["cctvrec.mjs"] = ["gps-worker/cctvrec.js", [['import GEO_STREAMS from "./cctv-streams.json";', 'import GEO_STREAMS from "./streams2.mjs";'], ['"./proxyhook.js"', '"./proxyhook.mjs"'], ['"./cctv.js"', '"./parse.mjs"'], ['"./djka.js"', '"./djkastub.mjs"'], ['"./tg-video.js"', '"./tgstub.mjs"'], ['"./geo.js"', '"./geostub.mjs"']]];
+mods["harness.mjs"] = `import entry from "./entry.mjs"; export { entry }; export * from "./proxyhook.mjs"; export * from "./cctvrec.mjs";`;
+const H = await loadSet(mods, "harness.mjs"), E = { default: H.entry }, env = { ALLOW_ORIGIN: "https://app.test" };
 const call = (path) => E.default.fetch(new Request("https://w.test" + path, { headers: { origin: "https://app.test" } }), env, { waitUntil() {} });
 const M3U8 = "#EXTM3U\n#EXTINF:2,\nseg1.ts\n#EXTINF:2,\nseg2.ts\n";
 let log = [];
@@ -61,4 +69,41 @@ test("Depok: HTML redirect berisi .m3u8 diikuti; isi lain tanpa #EXTM3U -> ulang
   const r = await call("/api/proxy/cctv/depok/77.m3u8"), j = await r.json();
   assert.equal(r.status, 502); assert.equal(j.code, "bad_stream"); assert.match(j.reason, /isi bukan playlist HLS yang valid: <html>login required/); assert.equal(n, 2);       // percobaan awal + 1x ulang
   assert.equal(log[1].h.get("referer"), "https://atcsindonesia.com/cctv");
+});
+
+test("perekam internal menembus appCheck: proxyGet membawa kunci internal + Origin/Referer aplikasi; permintaan luar tanpa Origin tetap 403, kunci palsu ditolak", async () => {
+  globalThis.fetch = async () => new Response(M3U8, { headers: { "content-type": "application/vnd.apple.mpegurl" } });
+  const ext = await E.default.fetch(new Request("https://w.test/api/proxy/cctv/balitower-m/263"), env, { waitUntil() {} }), ej = await ext.json();
+  assert.equal(ext.status, 403); assert.match(ej.error, /Origin\/Referer kosong/);
+  const fake = await E.default.fetch(new Request("https://w.test/api/proxy/cctv/balitower-m/263", { headers: { "x-internal-worker-key": "tebakan" } }), env, { waitUntil() {} }); assert.equal(fake.status, 403);
+  const hdr = H.internalHeaders(); assert.equal(hdr.origin, "https://id.bukukas.app"); assert.equal(hdr.referer, "https://id.bukukas.app/"); assert.ok(hdr["x-internal-worker-key"].length > 30);
+  const ok = await H.proxyGet({ ...env, ALLOW_ORIGIN: "https://app.test" }, "/api/proxy/cctv/balitower-m/263"); assert.equal(ok.status, 200); assert.match(await ok.text(), /^#EXTM3U/);
+  const noOrigins = await H.proxyGet({}, "/api/proxy/cctv/balitower-m/263"); assert.notEqual(noOrigins.status, 403);        // bahkan tanpa ALLOW_ORIGIN, jalur internal tidak diblokir appCheck
+});
+test("perekam cron (recStep) mengambil 4 segmen lewat proxy internal TANPA HTTP 403 (Origin/Referer kosong) dan menyimpannya ke R2", async () => {
+  const store = new Map(), AUDIO = { put: async (k, v) => { store.set(k, new Uint8Array(v)); } };
+  globalThis.fetch = async (url) => { url = String(url);
+    if (/balitower-m\/263$/.test(url)) return new Response("#EXTM3U\n" + [1, 2, 3, 4, 5, 6].map((i) => "#EXTINF:2,\nseg" + i + ".ts").join("\n") + "\n", { headers: { "content-type": "application/vnd.apple.mpegurl" } });
+    if (/seg\d\.ts/.test(url)) return new Response(new Uint8Array([+url.match(/seg(\d)/)[1], 1, 2, 3]), { headers: { "content-type": "video/mp2t" } });
+    return new Response("?", { status: 404 }); };
+  const rec = H.newRec("u:ayah", "bt1", 1); const r = await H.recStep({ ...env, AUDIO }, { id: "bt1" }, rec, { first: true });
+  assert.equal(r.reason, null); assert.equal(rec.kind, "ts"); assert.equal(rec.n, 4); assert.equal(store.size, 4); assert.ok(![...store.keys()].some((k) => !k.endsWith(".ts")));
+  assert.equal(rec.lastReason, undefined);
+});
+test("balitower-m 502/504: 1x ulang jeda 800 ms dengan UA berganti + Referer /cctv; sukses di percobaan kedua tanpa menampilkan galat", async () => {
+  log = []; let n = 0, t0 = 0; globalThis.fetch = async (url, init) => { rec(url, init); url = String(url);
+    if (url.endsWith("/balitower-m/778")) { n++; if (n === 1) { t0 = Date.now(); return new Response("bad gateway", { status: 502 }); } return new Response(M3U8, { headers: { "content-type": "application/vnd.apple.mpegurl" } }); }
+    return new Response("?", { status: 404 }); };
+  const r = await call("/api/proxy/cctv/balitower-m/778"); assert.equal(r.status, 200); assert.match(await r.text(), /^#EXTM3U/);
+  const ups = log.filter((l) => l.url.endsWith("/balitower-m/778")); assert.equal(ups.length, 2); assert.ok(Date.now() - t0 >= 700);
+  assert.notEqual(ups[0].h.get("user-agent"), ups[1].h.get("user-agent")); assert.equal(ups[1].h.get("referer"), "https://atcsindonesia.com/cctv");
+});
+test("balitower-m tetap 502 setelah ulang -> resolusi ulang dari direktori /api/cctv/jakarta/balitower-m sebelum galat dikembalikan (code origin_error + upstreamStatus 502)", async () => {
+  log = []; globalThis.fetch = async (url, init) => { rec(url, init); url = String(url);
+    if (url.includes("/api/cctv/jakarta/balitower-m")) return Response.json({ data: [{ id: 779, url: "https://cctv.balitower.co.id/Rawa-Sari-001/index.m3u8" }] });
+    if (url === "https://cctv.balitower.co.id/Rawa-Sari-001/index.m3u8") return new Response(M3U8, { headers: { "content-type": "application/vnd.apple.mpegurl" } });
+    return new Response("bad gateway", { status: 502 }); };
+  const ok = await call("/api/proxy/cctv/balitower-m/779"); assert.equal(ok.status, 200); assert.ok(log.some((l) => l.url.includes("/api/cctv/jakarta/balitower-m")));
+  globalThis.fetch = async () => new Response("bad gateway", { status: 502 });
+  const bad = await call("/api/proxy/cctv/balitower-m/780"), j = await bad.json(); assert.equal(bad.status, 502); assert.equal(j.code, "origin_error"); assert.equal(j.upstreamStatus, 502);
 });

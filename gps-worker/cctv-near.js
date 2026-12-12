@@ -17,7 +17,7 @@ import { telegram, telegramConfig } from "./geo.js";
 import { proximityClip, readStoredClip, deleteStoredClip, getAutoSwitch } from "./cctv.js";
 import { sendClipVideo } from "./tg-video.js";
 import { DJKA_CAMERAS } from "./djka.js";
-import { recStep, recFinish, newRec } from "./cctvrec.js";
+import { recStep, recFinish, newRec, hasStream } from "./cctvrec.js";
 import { smoothFix, HARD_REJECT } from "./gpsfix.js";
 
 const R_DEFAULT = 60, R_DJKA_DEFAULT = 150, LEAVE_EXTRA_M = 120, PEND_MAX_MS = 12 * 60000, NOTIFY_CD_MS = 10 * 60000;   // 60 m CCTV jalan/ATCS, 150 m stasiun DJKA; 1 rekaman / 10 menit per (subjek, kamera)
@@ -70,6 +70,22 @@ async function sendClip(env, bytes, baseName, caption) {
   return r.ok;
 }
 
+// Kamera yang berulang kali gagal direkam (offline permanen / geo-block / intranet) masuk masa istirahat 6 jam (D1 kv "cnear:off") dan tidak memicu rekaman maupun pesan galat.
+const OFF_KEY = "cnear:off", OFF_FAILS = 2, OFF_TTL_MS = 6 * 3600 * 1000;
+let offMemo = null;
+async function offLoad(env, now) {
+  if (offMemo && now - offMemo.t < 30000) return offMemo.m;
+  let m = {};
+  try { const row = await env.DB.prepare("SELECT v FROM kv WHERE k=?").bind(OFF_KEY).first(); if (row && row.v) m = JSON.parse(row.v) || {}; } catch (e) { m = {}; }
+  for (const k of Object.keys(m)) if (!(m[k].until > now) && !(m[k].fails > 0 && now - (m[k].at || 0) < OFF_TTL_MS)) delete m[k];
+  offMemo = { m, t: now }; return m;
+}
+async function offSave(env, m, now) {
+  offMemo = { m, t: now };
+  try { await env.DB.prepare("INSERT INTO kv(k,v,updated_at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at").bind(OFF_KEY, JSON.stringify(m), now).run(); } catch (e) { /* tabel belum ada */ }
+}
+export function _resetNearMemo() { offMemo = null; }
+const isOff = (m, id, now) => !!(m[id] && m[id].until > now);
 /** Murni (mudah diuji): kamera yang tersentuh ruas prev->cur dalam radius R, terurut jarak. */
 export function camerasNear(prev, cur, R, Rd) {
   const pts = prev ? [prev, cur] : [cur];
@@ -125,7 +141,9 @@ export async function cctvProximityTick(env, ent) {
 
     // 1) mendekati / melintas kamera baru
     st.in = st.in || {};
-    const fresh = camerasNear(seg, cur, R, Rd).filter((c) => now - (st.cd[c.id] || 0) > NOTIFY_CD_MS && !st.in[c.id]).slice(0, MAX_CAMS);   // kamera yang sudah "di dalam radius" (mis. motor parkir) tidak memicu ulang tiap 15 menit
+    const off = await offLoad(env, now);
+    // hanya kamera yang BISA direkam (stream HLS publik / peron DJKA); intranet, portal, YouTube, dan kamera yang sedang masa istirahat offline dilewati
+    const fresh = camerasNear(seg, cur, R, Rd).filter((c) => (c.djka || hasStream(c.id)) && !isOff(off, c.id, now) && now - (st.cd[c.id] || 0) > NOTIFY_CD_MS && !st.in[c.id]).slice(0, MAX_CAMS);   // kamera yang sudah "di dalam radius" (mis. motor parkir) tidak memicu ulang tiap 15 menit
     const captureOn = await getAutoSwitch(env, ent.kind === "vehicle" ? "motor" : "family");        // auto_cctv_capture_motor / auto_cctv_capture_family (D1 kv; bawaan ON)
     if (fresh.length && captureOn && Object.keys(st.pend).length < MAX_PEND) {
       const lines = [], buttons = [], kind = ent.kind === "vehicle" ? "🏍️" : "👤";
@@ -142,6 +160,9 @@ export async function cctvProximityTick(env, ent) {
           .then((r) => { res.near.push({ id: c.id, d: Math.round(c.d), djka: !!c.djka, rec: rec.kind || "none", n: rec.n, reason: r.reason || undefined }); });
       });
       await Promise.all(jobs);
+      let offChanged = false;                                                      // catat hasil: 2x gagal beruntun = istirahat 6 jam; sukses menghapus catatan
+      for (const c of fresh) { const p = st.pend[c.id]; if (!p) continue; if (p.rec.n > 0) { if (off[c.id]) { delete off[c.id]; offChanged = true; } } else { const f = ((off[c.id] && off[c.id].fails) || 0) + 1; off[c.id] = { fails: f, at: now, until: f >= OFF_FAILS ? now + OFF_TTL_MS : 0 }; offChanged = true; } }
+      if (offChanged) await offSave(env, off, now);
       buttons.push([{ text: "🗺️ Buka Peta", url: `https://maps.google.com/?q=${lat.toFixed(6)},${lng.toFixed(6)}` }]);
       await telegram(env, `${kind} ${who} dekat CCTV\n${lines.join("\n")}\n🕒 ${wibTime(env, at)} WIB · merekam otomatis; video dikirim setelah menjauh.`, { html: true, buttons }).catch((e) => console.error("cctv-near telegram", e && e.message));
     }

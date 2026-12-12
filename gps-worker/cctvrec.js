@@ -22,6 +22,8 @@ function streamOf(camId) {
   return idx.get(String(camId)) || null;
 }
 /** pathQuery proxy internal untuk kamera katalog (id geo), atau null bila tak ada alamat stream publik. */
+/** Kamera katalog punya alamat stream HLS publik yang bisa direkam? (tanpa itu: intranet / YouTube / portal / embed). */
+export function hasStream(camId) { return !!streamOf(camId); }
 export function proxyPathFor(camId) {
   const u = streamOf(camId); if (!u) return null;
   return u.startsWith("/api/proxy/cctv") ? u : "/api/proxy/cctv?url=" + encodeURIComponent(u);

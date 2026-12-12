@@ -46,7 +46,7 @@ import base from "./index.js";
 import { handleTrafficTile, handleTrafficStatus, handleCorridorCheck } from "./traffic.js";
 import { handleSnapRoads } from "./snap.js";
 import { handleDjka } from "./djka.js";
-import { setProxyGet, INTERNAL_ORIGIN } from "./proxyhook.js";
+import { setProxyGet, INTERNAL_ORIGIN, isInternal, internalHeaders } from "./proxyhook.js";
 import { ProxyError, codeFromStatus, isTimeoutErr, preferHttp, fixLegacyHost, fetchUpstream as fetchUp, rewriteM3u8 as rewriteM3u8Core } from "./proxyfetch.js";
 import { cachedBalitower, resolveBalitower } from "./atcsresolve.js";
 import { handleTelegramWebhook, handleTelegramSetup } from "./telegram.js";
@@ -127,6 +127,7 @@ function mediaSubrequest(req, assetPath) {
 // Ketat (dipakai /api/proxy-cctv): Origin atau Referer harus cocok dengan ALLOW_ORIGIN (+ origin APK).
 // Pengecualian: aset media tanpa Origin & Referer (WebView). Host tujuan tetap dibatasi CCTV_PROXY_HOSTS.
 function appCheck(env, req, assetPath) {
+  if (isInternal(req)) return null;                              // perekam cron (cctv-near/cctvrec) memanggil proxy sendiri: lewati Origin/Referer, kunci internal per-isolate
   if (!envOrigins(env).length) return { status: 500, error: "ALLOW_ORIGIN belum diisi di wrangler.toml; proxy dinonaktifkan" };
   const list = allowedOrigins(env);
   const o = req.headers.get("origin");
@@ -271,9 +272,14 @@ function headerProfiles(env, target) {
   if (i > 0) list.unshift(list.splice(i, 1)[0]);
   return list.slice(0, 6);
 }
+const UA_ROTATE = [
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36",
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
+];
 function upstreamHeaders(req, pf) {
   const h = new Headers({
-    "user-agent": UA, accept: req.headers.get("accept") || "*/*", "accept-language": "id-ID,id;q=0.9,en;q=0.8",
+    "user-agent": pf.ua || UA, accept: req.headers.get("accept") || "*/*", "accept-language": "id-ID,id;q=0.9,en;q=0.8",
   });
   if (pf.referer) h.set("referer", pf.referer);
   if (pf.origin) h.set("origin", pf.origin);
@@ -356,7 +362,7 @@ async function fetchFirst(req, env, self, cands, ov) {
             ? new ProxyError(526, "sertifikat SSL server kamera tidak valid (HTTP " + st + "): " + target.host, { code: "ssl_invalid", upstreamStatus: st, reason: "sertifikat SSL server kamera tidak valid" })
             : new ProxyError(st, "server kamera membalas HTTP " + st + " (" + target.host + ")", { upstreamStatus: st, reason: st === 401 || st === 403 ? "ditolak server kamera (HTTP " + st + ")" : "server kamera membalas HTTP " + st });
         try { await r.res.body.cancel(); } catch (e) { /* abaikan */ }
-        retry = st !== 416 && st !== 429 && st !== 526 && st !== 525;
+        retry = st !== 416 && st !== 429 && st !== 526 && st !== 525 && st !== 502 && st !== 504;       // 502/504 = masalah di server kamera: ganti Referer tidak membantu (ulang terjadwal ada di handleProxy)
       } catch (e) {
         lastErr = e instanceof ProxyError ? e
           : isTimeoutErr(e) ? new ProxyError(504, "server kamera tidak merespons (waktu habis): " + target.host, { code: "timeout", reason: "waktu habis 8 dtk" })
@@ -387,13 +393,18 @@ async function handleProxy(req, env) {
 
   // Kamera Balitower (ATCS) yang idnya sudah tidak ada di atcsindonesia.com (404): alamat .m3u8 aktual diambil dari direktori CCTV Jakarta, dipetakan 6 jam (atcsresolve.js).
   const bm = (self.pathname.match(/^\/api\/proxy\/cctv\/balitower-m\/(\d{1,8})(?:[/?#]|$)/) || [])[1] || null;
-  let resolved = false, retried = false, ov = null, resolveNote = "";
+  let resolved = false, retried = false, retried5xx = false, ov = null, resolveNote = "";
   if (bm) { const c = await cachedBalitower(env, bm).catch(() => null); if (c) { try { cands = [fixLegacyHost(new URL(c))]; resolved = true; } catch (e) { /* abaikan */ } } }
 
   // 2) ambil dari upstream; respons JSON/HTML yang memuat alamat media diikuti (maks 3 lompatan); 1x ulang dengan Referer /cctv bila isinya bukan playlist
   for (let depth = 0; depth < 5; depth++) {
     const f = await fetchFirst(req, env, self, cands, ov);
-    if (f.err && bm && !resolved && f.err.upstreamStatus === 404) {
+    if (f.err && bm && !retried5xx && (f.err.upstreamStatus === 502 || f.err.upstreamStatus === 504)) {      // 502/504 sementara: 1x ulang jeda 800 ms, UA berganti + Referer /cctv
+      retried5xx = true; await new Promise((ok) => setTimeout(ok, 800));
+      ov = { name: "atcs-5xx-retry", origin: "https://atcsindonesia.com", referer: "https://atcsindonesia.com/cctv", ua: UA_ROTATE[(Date.now() >> 10) % UA_ROTATE.length] };
+      continue;
+    }
+    if (f.err && bm && !resolved && (f.err.upstreamStatus === 404 || f.err.upstreamStatus === 502 || f.err.upstreamStatus === 504)) {      // masih gagal: resolusi ulang URL stream dari direktori Balitower/ATCS
       resolved = true;
       const r = await resolveBalitower(env, bm).catch(() => null);
       if (r && r.url) { try { cands = [fixLegacyHost(new URL(r.url))]; continue; } catch (e) { /* jatuh ke galat */ } }
@@ -465,7 +476,7 @@ async function handleProxy(req, env) {
 }
 
 // Perekam di cron (cctvrec.js) memakai handler yang sama lewat proxyhook.js.
-setProxyGet((env, pathQuery) => handleProxy(new Request(INTERNAL_ORIGIN + pathQuery, { headers: { accept: "*/*" } }), env));
+setProxyGet((env, pathQuery) => handleProxy(new Request(INTERNAL_ORIGIN + pathQuery, { headers: internalHeaders() }), env));
 
 // ---------- /api/cctv-points (Overpass + cache 15 menit) ----------
 const OVP_URLS = [
