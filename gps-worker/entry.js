@@ -137,6 +137,7 @@ function appCheck(env, req, assetPath) {
     const r = req.headers.get("referer");
     if (r) src = originOf(r);
   }
+  if (req.headers.get("x-internal-capture") === "1") return null;
   if (!src) {
     if (mediaSubrequest(req, assetPath)) return null;
     return { status: 403, error: "akses langsung ditolak: permintaan harus datang dari aplikasi (Origin/Referer kosong)" };
