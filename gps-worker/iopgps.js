@@ -855,7 +855,7 @@ export async function iopTick(env) {
     // supaya memakai titik yang sama persis dengan yang baru ditarik (bukan salinan cache) dan tidak terhitung dua kali per menit.
     await Promise.all([
       vehicleGeofenceTick(env, tickState).catch((e) => console.error("iop geofence", e && e.message)),
-      tickState && tickState.online ? cctvProximityTick(env, { entityId: "vehicle:gs10g", kind: "vehicle", name: unitName(env), lat: tickState.lat, lng: tickState.lng, acc: 0, at: Math.min(tickState.gpsMs || tickState.serverMs || Date.now(), Date.now()) }).catch((e) => console.error("iop cctv-near", e && e.message)) : null,
+      tickState && tickState.online ? cctvProximityTick(env, { entityId: "vehicle:gs10g", kind: "vehicle", name: unitName(env), lat: tickState.lat, lng: tickState.lng, speedKmh: tickState.speed, acc: 0, at: Math.min(tickState.gpsMs || tickState.serverMs || Date.now(), Date.now()) }).catch((e) => console.error("iop cctv-near", e && e.message)) : null,
       parkingLockTick(env, tickState, () => familyFids(env)).catch((e) => console.error("iop parkinglock", e && e.message)),
     ]);
   }

@@ -399,8 +399,8 @@ async function handleProxy(req, env) {
   // 2) ambil dari upstream; respons JSON/HTML yang memuat alamat media diikuti (maks 3 lompatan); 1x ulang dengan Referer /cctv bila isinya bukan playlist
   for (let depth = 0; depth < 5; depth++) {
     const f = await fetchFirst(req, env, self, cands, ov);
-    if (f.err && bm && !retried5xx && (f.err.upstreamStatus === 502 || f.err.upstreamStatus === 504)) {      // 502/504 sementara: 1x ulang jeda 800 ms, UA berganti + Referer /cctv
-      retried5xx = true; await new Promise((ok) => setTimeout(ok, 800));
+    if (f.err && bm && !retried5xx && (f.err.upstreamStatus === 404 || f.err.upstreamStatus === 502 || f.err.upstreamStatus === 504)) {      // 404/502/504: 1x ulang cepat (jeda 700 ms), UA berganti + Referer /cctv
+      retried5xx = true; await new Promise((ok) => setTimeout(ok, 700));
       ov = { name: "atcs-5xx-retry", origin: "https://atcsindonesia.com", referer: "https://atcsindonesia.com/cctv", ua: UA_ROTATE[(Date.now() >> 10) % UA_ROTATE.length] };
       continue;
     }

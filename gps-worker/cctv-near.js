@@ -150,7 +150,7 @@ export async function cctvProximityTick(env, ent) {
       const jobs = fresh.map((c) => {
         st.cd[c.id] = now;
         const rec = newRec(id, c.id, now);
-        st.pend[c.id] = { t: now, la: c.lat, ln: c.lng, title: c.title, d: Math.round(c.d), minD: Math.round(c.d), who: ent.name || "", icon: kind, djka: !!c.djka, djkaId: c.djkaId || null, rec };
+        st.pend[c.id] = { t: now, la: c.lat, ln: c.lng, title: c.title, d: Math.round(c.d), minD: Math.round(c.d), who: ent.name || "", icon: kind, spd: Number(ent.speedKmh) >= 0 ? Math.round(Number(ent.speedKmh)) : null, elat: lat, elng: lng, djka: !!c.djka, djkaId: c.djkaId || null, rec };
         lines.push(`${c.djka ? "🚆" : "📹"} <b>${esc(c.title)}</b> · ±${Math.round(c.d)} m${c.djka ? " (Stasiun DJKA)" : ""}`);
         buttons.push([{ text: "📹 Cek CCTV Live: " + c.title.slice(0, 28), url: appLink(env, c.lat, c.lng) }]);
         // Rekam mandiri sejak masuk radius (semua kamera aktif, termasuk ATCS/JakCCTV/DJKA): segmen HLS -> R2; tanpa HLS -> frame JPEG (AVI)
@@ -171,7 +171,7 @@ export async function cctvProximityTick(env, ent) {
     let appendBudget = captureOn ? 1 : 0;
     for (const key of Object.keys(st.pend)) {
       const p = st.pend[key], d = haversine(lat, lng, p.la, p.ln);
-      if (p.minD === undefined || d < p.minD) p.minD = Math.round(d);
+      if (p.minD === undefined || d < p.minD) { p.minD = Math.round(d); p.elat = lat; p.elng = lng; if (Number(ent.speedKmh) >= 0) p.spd = Math.round(Number(ent.speedKmh)); }
       const exited = d >= (p.djka ? Rd : R) + LEAVE_EXTRA_M || now - p.t > PEND_MAX_MS;
       if (!exited) {
         if (p.rec && p.t !== now && appendBudget > 0 && d <= (p.djka ? Rd : R)) { appendBudget--; await recStep(env, { id: key, djka: !!p.djka, djkaId: p.djkaId }, p.rec, { first: false, deadline: Date.now() + 6000 }); res.near.push({ id: key, d: Math.round(d), rec: p.rec.kind || "none", n: p.rec.n, append: true }); }
@@ -179,7 +179,8 @@ export async function cctvProximityTick(env, ent) {
       }
       delete st.pend[key];
       const icon = p.icon || (ent.kind === "vehicle" ? "🏍️" : "👤"), who2 = esc(p.who || ent.name || "");
-      const cap = `📹 <b>Rekaman CCTV</b> · ${esc(p.title)}\n${icon} ${who2} · terdekat ±${p.minD != null ? p.minD : p.d} m\n🕒 masuk ${wibTime(env, p.t)} → keluar ${wibTime(env, at)} WIB`;
+      const ml = p.elat != null ? ` · <a href="https://maps.google.com/?q=${Number(p.elat).toFixed(6)},${Number(p.elng).toFixed(6)}">Peta</a>` : "";
+      const cap = `📹 <b>Rekaman CCTV</b> · ${esc(p.title)}\n${icon} ${who2} · terdekat ±${p.minD != null ? p.minD : p.d} m${p.spd != null ? " · " + p.spd + " km/jam" : ""}${ml}\n🕒 masuk ${wibTime(env, p.t)} → keluar ${wibTime(env, at)} WIB`;
       let sent = false, why = "";
       if (p.rec && p.rec.n) { const r = await recFinish(env, p.rec, { caption: cap, baseName: `cctv_${String(key).replace(/[^a-z0-9]+/gi, "-").slice(0, 40)}_${at}` }); sent = r.ok; why = r.reason || ""; }
       else if (p.clip) {                                                              // sisa klip format lama (sebelum pembaruan)
