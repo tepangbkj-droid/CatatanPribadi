@@ -486,6 +486,7 @@ const OVP_URLS = [
   "https://overpass-api.de/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
   "https://overpass.private.coffee/api/interpreter",
+  "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ];
 const POINTS_TTL_S = 15 * 60;
 const POINTS_STALE_S = 24 * 3600;
@@ -598,7 +599,7 @@ export default {
     if (path.startsWith("/api/admin/")) return handleAdmin(req, env, { corsHeaders });
     if (path === "/api/app-flags") { const on = await cctvEnabled(env); return jsonRes({ canAccessCctv: on, cctvPublicEnabled: on }, 200, env, req); }
     // CCTV dimatikan: jawab kosong 200 tanpa pesan apa pun
-    if (req.method === "GET" && /^\/api\/(cctv|djka|proxy-cctv|proxy\/cctv)/.test(path) && !(await canCctv(env, req))) return jsonRes({ ok: false }, 403, env, req);
+    if (req.method === "GET" && /^\/api\/(cctv(?!-points)|djka|proxy-cctv|proxy\/cctv)/.test(path) && !(await canCctv(env, req))) return jsonRes({ ok: false }, 403, env, req);
     if (path === "/api/djka/hls" || path === "/api/djka/snapshot") return handleDjka(req, env, ctx, { jsonRes, appCheck });    // CCTV Stasiun DJKA: relay cookie WAF + Referer
     const isProxy = path === "/api/proxy-cctv" || path === "/api/proxy/cctv" || path.startsWith("/api/proxy/cctv/");
     if (isProxy || path === "/api/cctv-points") {

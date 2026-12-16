@@ -5,14 +5,22 @@
   css.textContent = '#cctvForm,#cctvList,[data-mk="cctv"],[data-mk="pub"],[data-mk="add"],[data-locact^="cctv"]{display:none!important}';
   const show = (on) => { window.__noCctv = !on; if (on) css.remove(); else document.head.appendChild(css); };
   let timer = null;
+  const mine = () => localStorage.getItem('adm_cctv_off') !== '1';   // admin boleh mematikan CCTV untuk dirinya sendiri (perangkat ini)
+  const API = 'https://gps-worker.tepangbkj8.workers.dev';
   async function api(path, body) {
-    const r = await fetch(base + '/api/admin/' + path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + (user && typeof user.getIdToken === "function" ? await user.getIdToken() : (window.__fbIdToken || localStorage.getItem("fb_id_token") || "")), 'Content-Type': 'application/json', 'X-Admin-Vault-Token': vault }, body: body && JSON.stringify(body) });
-    return r.json();
+    if (!user) throw new Error('Login belum siap, tutup lalu buka lagi panel ini');
+    const token = await Promise.race([user.getIdToken(), new Promise((_, no) => setTimeout(() => no(new Error('Token login tidak didapat dalam 8 detik')), 8000))]);
+    let r;
+    try { r = await fetch(base + '/api/admin/' + path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'X-Admin-Vault-Token': vault }, body: body && JSON.stringify(body) }); }
+    catch (e) { throw new Error('Jaringan/CORS ke ' + base + ': ' + e.message); }
+    const j = await r.json().catch(() => ({ ok: false }));
+    if (!j.ok && !j.bio) j.error = `HTTP ${r.status}: ${j.error || 'ditolak'}`;
+    return j;
   }
   function ui(html, actions) {
     box.innerHTML = '<div class="adm-head">' + window.ADM_ICON + '<b>Admin Vault</b><button id="admClose">Tutup</button></div>' + html + '<p id="admMsg"></p>';
     box.querySelector('#admClose').onclick = () => box.close();
-    for (const id in actions) box.querySelector('#' + id).onclick = () => actions[id]().catch((e) => msg("Error: " + (e && e.message ? e.message : "Gagal terhubung")));
+    for (const id in actions) box.querySelector('#' + id).onclick = () => actions[id]().catch((e) => msg('Gagal: ' + (e.name || 'Error') + ' - ' + (e.message || e)));
   }
   const msg = (t) => { box.querySelector('#admMsg').textContent = t; };
   const val = (id) => box.querySelector('#' + id).value;
@@ -21,7 +29,16 @@
   const enc = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const dec = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
   const ids = (list) => (list || []).map((c) => ({ ...c, id: dec(c.id) }));
+  const bridge = () => window.BukuKasNativeBridge?.hasBiometric?.() ? window.BukuKasNativeBridge : null;
+  async function native(mode, params) {
+    const r = await bridge().biometricWebAuthn(mode, { ...params, origin: location.origin }, 'Verifikasi sidik jari', 'Admin Vault');
+    if (!r.ok) throw new Error('Sidik jari Android: ' + (r.error || 'gagal') + ' (bisa masuk dengan kode pemulihan)');
+    return JSON.parse(r.payload);
+  }
+  const needWeb = () => { if (!window.PublicKeyCredential) throw new Error('Sidik jari tidak didukung di sini, pakai kode pemulihan'); };
   async function assertion(o) {
+    if (bridge()) return native('assert', { challenge: o.challenge, rpId: o.rpId });
+    needWeb();
     const c = await navigator.credentials.get({ publicKey: { ...o, challenge: dec(o.challenge), allowCredentials: ids(o.allowCredentials) } });
     return { id: c.id, clientDataJSON: enc(c.response.clientDataJSON), authenticatorData: enc(c.response.authenticatorData), signature: enc(c.response.signature) };
   }
@@ -29,6 +46,8 @@
     const r = await api('bio-options', {});
     if (!r.ok) return msg(r.error);
     const o = r.publicKey;
+    if (bridge()) { const p = await native('register', { challenge: o.challenge, rpId: o.rp.id }); const y = await api('bio-register', p); return msg(y.ok ? 'Sidik jari terdaftar' : y.error); }
+    needWeb();
     const c = await navigator.credentials.create({ publicKey: { ...o, challenge: dec(o.challenge), user: { ...o.user, id: dec(o.user.id) }, excludeCredentials: ids(o.excludeCredentials) } });
     const x = await api('bio-register', { id: c.id, clientDataJSON: enc(c.response.clientDataJSON), publicKey: enc(c.response.getPublicKey()), authenticatorData: enc(c.response.getAuthenticatorData()) });
     msg(x.ok ? 'Sidik jari terdaftar' : x.error);
@@ -44,8 +63,9 @@
   async function panel() {
     const r = await api('cctv', {});
     if (!r.ok) return login(true);
-    ui(`<p class="adm-badge ${r.enabled ? 'on' : 'off'}">CCTV Publik: ${r.enabled ? 'AKTIF' : 'NONAKTIF (Akses Admin Tetap Aktif)'}</p><label class="adm-row">CCTV untuk pengguna biasa<input type="checkbox" class="adm-switch" id="admCctv" ${r.enabled ? 'checked' : ''}></label> <button id="admOdo">Reset odometer drift</button> <button id="admBio">Daftarkan sidik jari</button> <button id="admSim">Simulasi</button>`, {
+    ui(`<p class="adm-badge ${r.enabled ? 'on' : 'off'}">CCTV Publik: ${r.enabled ? 'AKTIF' : 'NONAKTIF (Akses Admin Tetap Aktif)'}</p><label class="adm-row">CCTV untuk pengguna biasa<input type="checkbox" class="adm-switch" id="admCctv" ${r.enabled ? 'checked' : ''}></label> <label class="adm-row">Tampilkan CCTV di akun saya<input type="checkbox" class="adm-switch" id="admMine" ${mine() ? 'checked' : ''}></label><button id="admOdo">Reset odometer drift</button> <button id="admBio">Daftarkan sidik jari</button> <button id="admSim">Simulasi</button>`, {
       admCctv: async () => { const x = await api('cctv', { enabled: !r.enabled }); if (x.ok) await panel(); else login(true); },
+      admMine: async () => { localStorage.setItem('adm_cctv_off', mine() ? '1' : '0'); show(mine()); },
       admBio: register,
       admSim: async () => { const x = await api('trips', {}); if (x.ok) { box.close(); window.openSimulasi(x.trips); } else login(true); },
       admOdo: async () => { if (box.dataset.sure !== '1') { box.dataset.sure = '1'; return msg('Tekan sekali lagi untuk reset'); } box.dataset.sure = ''; const x = await api('odometer-reset', {}); msg(x.ok ? x.changed + ' sesi direset' : x.error); }
@@ -74,18 +94,18 @@
   }
   function onAuth(d) {
     if (!d || d.user === seen) return;
-    seen = user = d.user; base = d.base; vault = '';
+    seen = user = d.user; base = d.base || API; vault = '';
     openers.forEach((b) => b.remove()); openers = [];
     if (box) { box.remove(); box = null; }
-    if (!base) return;
     clearInterval(timer);
     const admin = !!user && String(user.email).toLowerCase() === 'tebbyiliansyah29@gmail.com';
     const flags = () => fetch(base + '/api/app-flags').then((r) => r.json()).then((f) => show(f.canAccessCctv !== false)).catch(() => {});
     if (!admin) { window.stopSimulasi?.(); return void flags(); }
-    const grant = () => api('access').then((a) => a.ok ? show(true) : flags()).catch(flags);   // admin tetap punya akses
+    const grant = () => api('access').then((a) => a.ok ? show(mine()) : flags()).catch(flags);   // admin tetap punya akses
     grant(); timer = setInterval(grant, 30 * 60000);
     box = document.createElement('dialog');
     box.className = 'adm-sheet';
+    box.addEventListener('change', (e) => { if (e.target.id === 'admCctv') e.target.onclick?.(); });
     document.body.appendChild(box);
     opener(document.body, '🔐', 'position:fixed;top:calc(env(safe-area-inset-top,0px) + 64px);right:8px;z-index:9999;width:44px;height:44px;padding:0;background:Canvas');
     const slot = document.getElementById('adminVaultSlot');

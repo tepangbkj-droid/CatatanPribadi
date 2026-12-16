@@ -209,7 +209,14 @@
     return row;
   }
   function btn(label, fn) { var b = el('button', 'cpv-act alt', esc(label)); b.type = 'button'; b.addEventListener('click', fn); return b; }
-  function message(stage, title, hint, spinner) {
+  function cpvPortal(stage, text) {
+    if (!/403|tidak dapat|memblokir|ditolak/i.test(text) || stage.querySelector('.cpv-portal')) return;
+    var a = document.createElement('a'); a.className = 'cpv-portal'; a.href = 'https://jakcctv.jakarta.go.id'; a.target = '_blank'; a.rel = 'noopener';
+    a.textContent = 'Buka portal resmi JakCCTV';
+    a.style.cssText = 'position:absolute;left:50%;bottom:10px;transform:translateX(-50%);z-index:5;padding:8px 14px;border-radius:99px;background:#2563eb;color:#fff;white-space:nowrap';
+    stage.appendChild(a);
+  }
+  function message(stage, title, hint, spinner) { setTimeout(function () { cpvPortal(stage, title + ' ' + hint); }, 0);
     var old = stage.querySelector('.cpv-msg'); if (old) old.remove();
     var m = el('div', 'cpv-msg'); m.setAttribute('role', spinner ? 'status' : 'alert');
     m.innerHTML = (spinner ? '<div class="cpv-spin" aria-hidden="true"></div>' : '') + '<b>' + esc(title) + '</b>' + (hint ? '<small>' + esc(hint) + '</small>' : '');
@@ -313,9 +320,10 @@
   }
   function resolveCam(cam) {
     if (cam.resolved) return Promise.resolve(cam.resolved);
+    if (cam.blocked && cam.blocked.until > Date.now()) return Promise.resolve(cam.blocked.r);
     return probe(cam.streamUrl).then(function (r) {
       if (r.ok) cam.resolved = r;
-      else r.reason = (cam.relPath || hostOf(cam.streamUrl)) + ' → ' + r.reason;
+      else { r.reason = (cam.relPath || hostOf(cam.streamUrl)) + ' → ' + r.reason; if (/403/.test(r.reason)) cam.blocked = { until: Date.now() + 300000, r: r }; }
       return r;
     });
   }

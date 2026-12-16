@@ -23,6 +23,11 @@ export async function handleAdmin(req, env, { corsHeaders }) {
     if (!C.isAdminEmail(who.email) || claim.email_verified !== true) return out({ ok: false }, 403);
     if (!env.DB || !(env.ADMIN_SECRET || "").length) return out({ ok: false, error: "D1 / ADMIN_SECRET belum siap" }, 500);
     const path = new URL(req.url).pathname.slice("/api/admin/".length), now = Date.now();
+    for (const q of [
+      "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER)",
+      "CREATE TABLE IF NOT EXISTS admin_security (id INTEGER PRIMARY KEY CHECK (id=1), totp_secret_enc TEXT, totp_enabled INTEGER NOT NULL DEFAULT 0, recovery_hashes TEXT, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0, pass_salt TEXT, pass_hash TEXT)",
+      "INSERT OR IGNORE INTO admin_security(id) VALUES(1)",
+    ]) await env.DB.prepare(q).run();
     const row = await env.DB.prepare("SELECT * FROM admin_security WHERE id=1").first();
     if (path === "access") { await C.cctvGrant(env, req, now); return out({ ok: true, canAccessCctv: true, cctvPublicEnabled: await C.cctvEnabled(env) }); }
     if (path === "status") return out({ ok: true, setup: !!row.totp_enabled });
@@ -46,6 +51,7 @@ export async function handleAdmin(req, env, { corsHeaders }) {
       const step = await C.verifyTotp(await open(env, row.totp_secret_enc), code, now, row.last_step);
       const rec = path === "login" ? hashes.indexOf(await C.sha(row.pass_salt + code)) : -1;
       const passOk = (await C.passHash(String(b.passphrase || ""), row.pass_salt)) === row.pass_hash;
+      let bioError = "";
       let ok = passOk && (!!step || rec >= 0);
       if (ok && path === "login" && step) {          // lapisan sidik jari bila sudah terdaftar (kode pemulihan melewatinya)
         const bc = await bioChallenge(env, req, who);
@@ -53,11 +59,11 @@ export async function handleAdmin(req, env, { corsHeaders }) {
           await env.DB.prepare("UPDATE admin_security SET failed_attempts=failed_attempts-1 WHERE id=1").run();
           return out({ ok: false, bio: bc.publicKey });
         }
-        if (bc.registered) ok = await bioVerifyAssertion(env, req, who, b.assertion).catch(() => false);
+        if (bc.registered) ok = await bioVerifyAssertion(env, req, who, b.assertion).catch((e) => { bioError = e.message; return false; });
       }
       if (!ok) {
         if (n === 5) { await env.DB.prepare("UPDATE admin_security SET locked_until=?,failed_attempts=0 WHERE id=1").bind(now + 30 * 60000).run(); await alertTg(env, "⚠️ Akses admin CatatanPribadi dikunci 30 menit: 5x gagal login."); }
-        return out({ ok: false, error: "kode atau passphrase salah" }, 401);
+        return out({ ok: false, error: bioError ? "sidik jari ditolak: " + bioError : "kode atau passphrase salah" }, 401);
       }
       let recovery;
       if (path === "confirm") { recovery = Array.from({ length: 8 }, () => C.hex(C.rand(8))); for (const r of recovery) hashes.push(await C.sha(row.pass_salt + r)); }
@@ -79,6 +85,6 @@ export async function handleAdmin(req, env, { corsHeaders }) {
     }
     return out({ ok: false }, 404);
   } catch (e) {
-    return out({ ok: false, error: e.status ? e.message : "gagal" }, e.status || 500);
+    return out({ ok: false, error: e.status ? e.message : "server: " + e.message }, e.status || 500);
   }
 }

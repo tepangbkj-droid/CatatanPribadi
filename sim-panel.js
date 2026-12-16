@@ -42,10 +42,13 @@
     let here = L.latLng(-6.373, 106.815), from = null, path = [here], cum = [0], at = 0, odo = 0, head = 0, playing = false, fence = null;
     const own = L.map($('sMap')).setView(here, 14);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(own);
-    const layers = [own, ...maps.filter((m) => m !== own && m.getContainer().isConnected)].map((m) => ({
+    const layer = (m) => ({
       m, dot: L.circleMarker(here, { color: '#dc2626', radius: 9, fillOpacity: .9 }).bindTooltip('SIMULASI', { permanent: true }).addTo(m),
       acc: L.circle(here, { radius: 8, color: '#dc2626', weight: 1 }).addTo(m),
-    }));
+    });
+    const layers = [layer(own)];
+    const pick = (e) => setPath([e.latlng]);
+    const sync = () => { for (const m of maps) if (m.getContainer().isConnected && !layers.some((l) => l.m === m)) { layers.push(layer(m)); m.on('click', pick); draw(); } };
     const total = () => cum[cum.length - 1];
     function draw() {
       for (const l of layers) { l.dot.setLatLng(here); l.acc.setLatLng(here).setRadius(+$('sA').value); if (l.m._loaded) l.m.panTo(here, { animate: false }); }
@@ -66,11 +69,13 @@
       $('sSeek').value = 1000 * at / (total() || 1); draw();
     }
     const timer = setInterval(() => {
+      sync();
       if (!playing || !$('sAcc').checked) return;
       const step = $('sV').value / 3.6 * 0.5 * $('sRate').value, before = at;
       seek(at + step); odo += at - before; if (at >= total()) { playing = false; } draw();
     }, 500);
     own.on('click', (e) => setPath([e.latlng]));
+    sync();
     $('sFind').onclick = async () => {
       const q = $('sQ').value.trim(), m = q.match(/^(-?[\d.]+)\s*,\s*(-?[\d.]+)$/);
       if (m) return setPath([[+m[1], +m[2]]]);
@@ -93,7 +98,7 @@
     for (const [s, o] of [['sV', 'oV'], ['sA', 'oA']]) $(s).oninput = () => { $(o).value = $(s).value; draw(); };
     $('sAcc').onchange = draw;
     $('sMin').onclick = () => { $('sBody').hidden = !$('sBody').hidden; own.invalidateSize(); };
-    close = () => { clearInterval(timer); for (const l of layers) { l.dot.remove(); l.acc.remove(); } own.remove(); el.remove(); badge.remove(); close = null; };
+    close = () => { clearInterval(timer); for (const l of layers) { if (l.m !== own) l.m.off('click', pick); l.dot.remove(); l.acc.remove(); } own.remove(); el.remove(); badge.remove(); close = null; };
     $('sEnd').onclick = close;
     draw();
   };
