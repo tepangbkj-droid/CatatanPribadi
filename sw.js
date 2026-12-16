@@ -1,3 +1,4 @@
+// build 1797390389194
 // Service worker Buku Kas.
 // Tugasnya: (1) membuat app ini bisa "diinstall" di HP, (2) menyimpan cache tampilan dasar agar
 // tetap terbuka saat offline, dan (3) memastikan PEMBARUAN SELALU TERAMBIL tanpa install ulang.
@@ -28,7 +29,7 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// v4.2.6: identitas pemilik HP (uid + deviceId + endpoint push) & memori "Konfirmasi Aman" disimpan di cache TERPISAH (tidak ikut terhapus saat versi shell naik).
+// v4.4.9194: identitas pemilik HP (uid + deviceId + endpoint push) & memori "Konfirmasi Aman" disimpan di cache TERPISAH (tidak ikut terhapus saat versi shell naik).
 // Dipakai push handler: (1) SOS dari HP sendiri TIDAK PERNAH ditampilkan (zero self-notification), (2) push SOS terlambat untuk id yang sudah di-ack dibuang.
 const SOS_STATE_CACHE = 'bk-sos-state', SOS_IDENT_KEY = './__sos_ident', SOS_ACK_KEY = './__sos_ack';
 async function sosStateGet(key) { try { const c = await caches.open(SOS_STATE_CACHE), r = await c.match(key); return r ? await r.json() : null; } catch (e) { return null; } }
@@ -89,7 +90,7 @@ self.addEventListener('push', (event) => event.waitUntil((async () => {
   try { d = event.data ? event.data.json() : {}; } catch (e) { d = { title: 'Pemberitahuan', body: event.data ? event.data.text() : '' }; }
   const sos = d.kind === 'sos';
   if (sos && !d.test) {
-    // v4.2.6: buang push SOS milik pengirim sendiri (senderUid / senderDeviceId = identitas HP ini) atau id yang sudah di-ack. Chrome mewajibkan notifikasi tampil per push,
+    // v4.4.9194: buang push SOS milik pengirim sendiri (senderUid / senderDeviceId = identitas HP ini) atau id yang sudah di-ack. Chrome mewajibkan notifikasi tampil per push,
     // jadi tampilkan notifikasi senyap lalu tutup seketika (tanpa bunyi, tanpa pesan ke halaman).
     const me = (await sosStateGet(SOS_IDENT_KEY)) || {};
     const own = (d.senderUid && me.uid && String(d.senderUid) === me.uid) || (d.sourceType === 'family_hp' && d.senderDeviceId && me.deviceId && String(d.senderDeviceId) === me.deviceId);
@@ -159,7 +160,7 @@ self.addEventListener('notificationclick', (event) => {
     // OPEN_SOS / ketuk badan notifikasi: buka jendela darurat /?sos=1 (index.html menampilkan layar merah + sirene)
     const u = new URL('./', self.registration.scope); u.searchParams.set('sos', '1');
     if (d.kind === 'sos') { u.searchParams.set('sos_alert', '1'); if (d.alarmId) u.searchParams.set('alarm_id', d.alarmId); if (d.source) u.searchParams.set('source', d.source); if (d.test) u.searchParams.set('test', '1'); if (isFinite(d.lat) && d.lat !== null) u.searchParams.set('lat', d.lat); if (isFinite(d.lon) && d.lon !== null) u.searchParams.set('lon', d.lon); }
-    // v4.2.6: JANGAN hanya postMessage ke jendela yang mungkin masih memuat (pesan hilang => layar putih "Memuat..." tanpa overlay SOS).
+    // v4.4.9194: JANGAN hanya postMessage ke jendela yang mungkin masih memuat (pesan hilang => layar putih "Memuat..." tanpa overlay SOS).
     // Selalu bawa jendela ke tautan darurat: skrip boot awal di index.html menampilkan layar merah seketika tanpa menunggu Firebase/Leaflet.
     if (app) {
       try { await app.focus(); } catch (e) { /* abaikan */ }
