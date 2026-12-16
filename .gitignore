@@ -9,3 +9,4 @@ SIMPAN-SEBAGAI-SECRET-*.txt
 google-services.json
 *.pem
 SA-*.json
+node_modules/
