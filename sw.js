@@ -8,8 +8,8 @@
 // Data transaksi tetap diambil langsung dari Firebase saat online.
 //
 // Setiap rilis: naikkan VERSION di sini DAN APP_VERSION di index.html.
-const VERSION = '4.2.14';
-const CACHE_NAME = 'catatanpribadi-v1797390086181' + VERSION;
+const VERSION = '4.5.0';
+const CACHE_NAME = 'catatanpribadi-v' + VERSION;
 const APP_SHELL = ['./', './index.html', './bmkg-layers.js', './map-pro.js', './traffic-layer.js', './cctv-public.js', './admin-panel.js', './sim-panel.js', './gps-filter.js', './travel-ctx.js', './travel-journey.js', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -24,7 +24,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k.startsWith('buku-kas-shell-') && k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => /^(buku-kas-shell-|catatanpribadi-)/.test(k) && k !== CACHE_NAME).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });

@@ -9,7 +9,8 @@
     return r.json();
   }
   function ui(html, actions) {
-    box.innerHTML = '<summary>🔐 Admin</summary>' + html + '<p id="admMsg"></p>';
+    box.innerHTML = '<b>🔐 Admin Vault</b> <button id="admClose">Tutup</button>' + html + '<p id="admMsg"></p>';
+    box.querySelector('#admClose').onclick = () => box.close();
     for (const id in actions) box.querySelector('#' + id).onclick = () => actions[id]().catch(() => msg('Gagal terhubung'));
   }
   const msg = (t) => { box.querySelector('#admMsg').textContent = t; };
@@ -45,7 +46,7 @@
     ui(`<p>CCTV: ${r.enabled ? 'AKTIF' : 'NONAKTIF'}</p><button id="admCctv">${r.enabled ? 'Matikan' : 'Nyalakan'}</button> <button id="admOdo">Reset odometer drift</button> <button id="admBio">Daftarkan sidik jari</button> <button id="admSim">Simulasi</button>`, {
       admCctv: async () => { const x = await api('cctv', { enabled: !r.enabled }); if (x.ok) { show(x.enabled); await panel(); } else login(true); },
       admBio: register,
-      admSim: async () => { const x = await api('trips', {}); if (x.ok) await window.openSimulasi(x.trips); else login(true); },
+      admSim: async () => { const x = await api('trips', {}); if (x.ok) { box.close(); await window.openSimulasi(x.trips); } else login(true); },
       admOdo: async () => { if (box.dataset.sure !== '1') { box.dataset.sure = '1'; return msg('Tekan sekali lagi untuk reset'); } box.dataset.sure = ''; const x = await api('odometer-reset', {}); msg(x.ok ? x.changed + ' sesi direset' : x.error); }
     });
   }
@@ -57,16 +58,34 @@
       ui(`<p>Masukkan secret ini ke Aegis / Google Authenticator:<br><code style="word-break:break-all">${r.secret}</code><br><a href="${r.url}">Buka di authenticator</a></p>` + codeInput, { admGo: () => enter('confirm', pass) });
     } });
   }
-  addEventListener('ck-auth', async (e) => {
-    user = e.detail.user; base = e.detail.base; vault = '';
+  let openers = [], seen = null;
+  async function start() {
+    const s = await api('status').catch(() => null);
+    if (s && s.ok) return login(s.setup);
+    // tetap tampil, dengan alasan kegagalannya
+    ui(`<p>Server admin belum siap: ${s ? String(s.error || 'ditolak (pakai login Google)') : 'tidak terhubung'}</p><button id="admRetry">Coba lagi</button>`, { admRetry: start });
+  }
+  function opener(parent, text, style) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = text; b.className = 'btn btn-ghost'; b.style.cssText = style;
+    b.onclick = async () => { box.showModal(); if (!vault) await start(); };
+    parent.appendChild(b); openers.push(b);
+  }
+  function onAuth(d) {
+    if (!d || d.user === seen) return;
+    seen = user = d.user; base = d.base; vault = '';
+    openers.forEach((b) => b.remove()); openers = [];
     if (box) { box.remove(); box = null; }
     if (!base) return;
-    try { show((await (await fetch(base + '/api/app-flags')).json()).cctv !== false); } catch (x) {}
+    fetch(base + '/api/app-flags').then((r) => r.json()).then((f) => show(f.cctv !== false)).catch(() => {});
     if (!user || String(user.email).toLowerCase() !== 'tebbyiliansyah29@gmail.com') return;
-    const s = await api('status').catch(() => null);
-    if (!s || !s.ok) return;
-    box = document.createElement('details');
-    box.style.cssText = 'position:fixed;right:8px;bottom:90px;z-index:9999;max-width:88vw;padding:8px;border-radius:10px;background:Canvas;color:CanvasText;border:1px solid gray';
-    document.body.appendChild(box); login(s.setup);
-  });
+    box = document.createElement('dialog');
+    box.style.cssText = 'width:min(92vw,420px);max-height:85vh;overflow:auto;border-radius:14px';
+    document.body.appendChild(box);
+    opener(document.body, '🔐', 'position:fixed;top:calc(env(safe-area-inset-top,0px) + 64px);right:8px;z-index:9999;width:44px;height:44px;padding:0;background:Canvas');
+    const slot = document.getElementById('adminVaultSlot');
+    if (slot) opener(slot, '🔐 Admin Vault (Authenticator & Kontrol)', 'margin:8px 0');
+  }
+  addEventListener('ck-auth', (e) => onAuth(e.detail));
+  onAuth(window.__ckAuth);   // login yang sudah terjadi sebelum skrip ini dimuat
 })();
