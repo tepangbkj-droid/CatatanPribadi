@@ -6,13 +6,13 @@
   const show = (on) => { window.__noCctv = !on; if (on) css.remove(); else document.head.appendChild(css); };
   let timer = null;
   async function api(path, body) {
-    const r = await fetch(base + '/api/admin/' + path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + await user.getIdToken(), 'Content-Type': 'application/json', 'X-Admin-Vault-Token': vault }, body: body && JSON.stringify(body) });
+    const r = await fetch(base + '/api/admin/' + path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + (user && typeof user.getIdToken === "function" ? await user.getIdToken() : (window.__fbIdToken || localStorage.getItem("fb_id_token") || "")), 'Content-Type': 'application/json', 'X-Admin-Vault-Token': vault }, body: body && JSON.stringify(body) });
     return r.json();
   }
   function ui(html, actions) {
     box.innerHTML = '<div class="adm-head">' + window.ADM_ICON + '<b>Admin Vault</b><button id="admClose">Tutup</button></div>' + html + '<p id="admMsg"></p>';
     box.querySelector('#admClose').onclick = () => box.close();
-    for (const id in actions) box.querySelector('#' + id).onclick = () => actions[id]().catch(() => msg('Gagal terhubung'));
+    for (const id in actions) box.querySelector('#' + id).onclick = () => actions[id]().catch((e) => msg("Error: " + (e && e.message ? e.message : "Gagal terhubung")));
   }
   const msg = (t) => { box.querySelector('#admMsg').textContent = t; };
   const val = (id) => box.querySelector('#' + id).value;
