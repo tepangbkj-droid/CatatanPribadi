@@ -29,7 +29,11 @@ export function engineEval(prev, st, now) {
   const valid = !!(st && st.online === true && age <= VALID_MAX_AGE_S);
   const volt = st && Number.isFinite(st.voltageV) ? st.voltageV : null;
   let transition = null, endedAt = 0, reason;
-  if (valid) {
+  if (st && st.relayCut === true) {                 // relay BBM terputus: mesin pasti mati, tutup sesi (juga saat offline)
+    if (valid) lastValid = Number(st.lastSeenMs) || now;
+    if (running) { running = false; endedAt = lastValid || now; transition = "off"; }
+    offC = 0; reason = "relay_cut";
+  } else if (valid) {
     lastValid = Number(st.lastSeenMs) || now;
     const accOn = st.acc === true, charging = volt !== null && volt >= ENGINE_ON_V && age <= ON_MAX_AGE_S;
     if (accOn || charging) {

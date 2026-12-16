@@ -43,6 +43,8 @@
 // cache memori isolate (lebih pendek umurnya). Pasang Custom Domain/Route agar cache 15 menit penuh bekerja.
 // =====================================================================================
 import base from "./index.js";
+import { handleAdmin } from "./admin.js";
+import { cctvEnabled } from "./admin-core.js";
 import { handleTrafficTile, handleTrafficStatus, handleCorridorCheck } from "./traffic.js";
 import { handleSnapRoads } from "./snap.js";
 import { handleDjka } from "./djka.js";
@@ -593,6 +595,10 @@ export default {
       try { return await handleHealth(req, env, ctx); }
       catch (e) { return jsonRes({ ok: false, error: "health gagal: " + String((e && e.message) || e).slice(0, 80) }, 500, env, req); }
     }
+    if (path.startsWith("/api/admin/")) return handleAdmin(req, env, { corsHeaders });
+    if (path === "/api/app-flags") return jsonRes({ cctv: await cctvEnabled(env) }, 200, env, req);
+    // CCTV dimatikan: jawab kosong 200 tanpa pesan apa pun
+    if (req.method === "GET" && /^\/api\/(cctv|djka|proxy-cctv|proxy\/cctv)/.test(path) && !(await cctvEnabled(env))) return jsonRes([], 200, env, req);
     if (path === "/api/djka/hls" || path === "/api/djka/snapshot") return handleDjka(req, env, ctx, { jsonRes, appCheck });    // CCTV Stasiun DJKA: relay cookie WAF + Referer
     const isProxy = path === "/api/proxy-cctv" || path === "/api/proxy/cctv" || path.startsWith("/api/proxy/cctv/");
     if (isProxy || path === "/api/cctv-points") {

@@ -2452,6 +2452,8 @@ html[data-theme="dark"] #iopModal .loc-card{background:var(--card);color:var(--i
 <script src="map-pro.js"></script>
 <script src="traffic-layer.js"></script>
 <script src="cctv-public.js"></script>
+<script src="sim-panel.js"></script>
+<script src="admin-panel.js"></script>
 <script src="gps-filter.js"></script>
 <script src="travel-ctx.js"></script>
 <script src="travel-journey.js"></script>
@@ -3246,7 +3248,7 @@ async function startApp(){
     }catch(e){ console.warn('cache offline tidak aktif', e); db = getFirestore(app); }
     auth = getAuth(app);
     { const tk = new URLSearchParams(location.search).get('track'); if(tk){ runTrackVisitor(tk); return; } }
-    onIdTokenChanged(auth, async (u)=>{ try{ authTok = u ? await u.getIdToken() : ''; }catch(e){ authTok = ''; } if(u && window.BukuKasNativeBridge) window.BukuKasNativeBridge.sync(); });
+    onIdTokenChanged(auth, async (u)=>{ window.dispatchEvent(new CustomEvent('ck-auth',{detail:{user:u, base:GPS_WORKER_URL||''}})); try{ authTok = u ? await u.getIdToken() : ''; }catch(e){ authTok = ''; } if(u && window.BukuKasNativeBridge) window.BukuKasNativeBridge.sync(); });
     let booted = false;
     onAuthStateChanged(auth, (user)=>{
       if(user){ if(booted) return; booted = true; onSignedIn(user).catch((e)=>{ console.error(e); showOnboardError('Gagal memuat akun: ' + ((e && e.message) || e)); }); }

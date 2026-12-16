@@ -13,9 +13,10 @@ const GAP_SEC = 900;               // jeda > 15 menit antar titik = tidak ada da
 const JITTER_M = 25;               // lompatan < 25 m saat pelan = geseran sinyal, tidak dihitung jarak
 const MAX_KMH = 140;               // kecepatan implikasi > 140 km/jam = titik teleportasi, dibuang (Gear 125 tidak mungkin secepat itu)
 const MIN_SAT = 5;                 // titik dengan satelit < 5 tidak dipercaya (bila jumlah satelit diketahui)
-const MIN_STEP_M = 15;             // (lama) dipakai ringkasan non-berkendara
+const MIN_STEP_M = 15;             // langkah minimum dari titik jangkar
 const CRAWL_KMH = 3;               // < 3 km/jam = praktis diam: hanya perpindahan nyata (>= STILL_JUMP_M dari titik jangkar) yang dihitung
-const MOVE_STEP_M = 8;             // >= 3 km/jam: perpindahan >= 8 m dari titik jangkar dihitung (merayap di kemacetan 3-15 km/jam tetap terakumulasi)
+const STALE_S = 120;               // jeda > 120 dtk: paket basi, jarak segmen tidak diakumulasi
+const MOVE_STEP_M = MIN_STEP_M;    // >= 3 km/jam: perpindahan >= 15 m dari titik jangkar dihitung (merayap di kemacetan 3-15 km/jam tetap terakumulasi)
 const STILL_JUMP_M = 25;           // saat diam, drift/pantulan < 25 m diabaikan
 const MAX_REPORT_KMH = 140;        // kecepatan terlapor > 140 km/jam = titik rusak
 const JUMP_DT_S = 5, JUMP_M = 500; // > 500 m dalam < 5 detik = GPS jump
@@ -133,8 +134,10 @@ export function summarize(raw) {
     if (dt > GAP_SEC) { s.gapSec += Math.round(dt); closeRun(); anchor = p; if (idle) { run = { first: p, last: p, n: 1, sLat: p.lat, sLng: p.lng }; } continue; }
     const spMax = Math.max(sp, Number(q.speedKmh) || 0);
     if (spMax < MOVE_KMH) s.parkedSec += Math.round(dt); else s.movingSec += Math.round(dt);
-    const dA = distM(anchor, p), need = spMax < CRAWL_KMH ? STILL_JUMP_M : MOVE_STEP_M;
-    if (dA >= need) { meters += dA; anchor = p; }
+    if (dt > STALE_S) { anchor = p; continue; }
+    if (spMax < CRAWL_KMH) continue;                 // diam menurut tracker: pergeseran sejauh apa pun = drift
+    const dA = distM(anchor, p);
+    if (dA >= MOVE_STEP_M) { meters += dA; anchor = p; }
   }
   closeRun();
   s.distanceKm = Math.round(meters / 10) / 100;

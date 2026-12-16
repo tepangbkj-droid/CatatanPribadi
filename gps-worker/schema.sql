@@ -142,3 +142,7 @@ CREATE INDEX IF NOT EXISTS idx_parking_lock_events_at ON parking_lock_events(at)
 -- Migrasi 0015 (sinkron odometer/trip real-time)
 CREATE TABLE IF NOT EXISTS vehicle_trip_live (trip_id TEXT PRIMARY KEY, avg_kmh REAL NOT NULL DEFAULT 0, last_gps_ms INTEGER NOT NULL DEFAULT 0, last_lat REAL, last_lng REAL, updated_at INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_vehicle_trip_live_upd ON vehicle_trip_live(updated_at);
+
+CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS admin_security (id INTEGER PRIMARY KEY CHECK (id=1), totp_secret_enc TEXT, totp_enabled INTEGER NOT NULL DEFAULT 0, recovery_hashes TEXT, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0, pass_salt TEXT, pass_hash TEXT);
+INSERT OR IGNORE INTO admin_security(id) VALUES(1);
