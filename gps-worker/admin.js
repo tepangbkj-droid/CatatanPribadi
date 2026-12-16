@@ -24,6 +24,7 @@ export async function handleAdmin(req, env, { corsHeaders }) {
     if (!env.DB || !(env.ADMIN_SECRET || "").length) return out({ ok: false, error: "D1 / ADMIN_SECRET belum siap" }, 500);
     const path = new URL(req.url).pathname.slice("/api/admin/".length), now = Date.now();
     const row = await env.DB.prepare("SELECT * FROM admin_security WHERE id=1").first();
+    if (path === "access") { await C.cctvGrant(env, req, now); return out({ ok: true, canAccessCctv: true, cctvPublicEnabled: await C.cctvEnabled(env) }); }
     if (path === "status") return out({ ok: true, setup: !!row.totp_enabled });
     if (req.method !== "POST") return out({ ok: false }, 405);
     const b = await req.json().catch(() => ({}));
@@ -69,7 +70,7 @@ export async function handleAdmin(req, env, { corsHeaders }) {
     if (path === "bio-options") return out(await bioRegisterOptions(env, req, who));
     if (path === "bio-register") return out(await bioRegisterVerify(env, req, who, b));
     if (path === "cctv") {
-      if (typeof b.enabled === "boolean") await env.DB.prepare("INSERT OR REPLACE INTO app_settings(key,value,updated_at) VALUES('cctv_enabled',?,?)").bind(b.enabled ? "1" : "0", now).run();
+      if (typeof b.enabled === "boolean") await env.DB.prepare("INSERT OR REPLACE INTO app_settings(key,value,updated_at) VALUES('cctv_public_enabled',?,?)").bind(b.enabled ? "1" : "0", now).run();
       return out({ ok: true, enabled: await C.cctvEnabled(env) });
     }
     if (path === "odometer-reset") {   // hanya sesi hari ini / masih terbuka yang terlihat drift (maks <= 5 km/jam)

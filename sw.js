@@ -8,7 +8,7 @@
 // Data transaksi tetap diambil langsung dari Firebase saat online.
 //
 // Setiap rilis: naikkan VERSION di sini DAN APP_VERSION di index.html.
-const VERSION = '4.5.0';
+const VERSION = '4.6.0';
 const CACHE_NAME = 'catatanpribadi-v' + VERSION;
 const APP_SHELL = ['./', './index.html', './bmkg-layers.js', './map-pro.js', './traffic-layer.js', './cctv-public.js', './admin-panel.js', './sim-panel.js', './gps-filter.js', './travel-ctx.js', './travel-journey.js', './manifest.json', './icon-192.png', './icon-512.png'];
 

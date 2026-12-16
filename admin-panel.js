@@ -3,13 +3,14 @@
   let user = null, base = '', vault = '', box = null;
   const css = document.createElement('style');
   css.textContent = '#cctvForm,#cctvList,[data-mk="cctv"],[data-mk="pub"],[data-mk="add"],[data-locact^="cctv"]{display:none!important}';
-  const show = (on) => on ? css.remove() : document.head.appendChild(css);
+  const show = (on) => { window.__noCctv = !on; if (on) css.remove(); else document.head.appendChild(css); };
+  let timer = null;
   async function api(path, body) {
     const r = await fetch(base + '/api/admin/' + path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + await user.getIdToken(), 'Content-Type': 'application/json', 'X-Admin-Vault-Token': vault }, body: body && JSON.stringify(body) });
     return r.json();
   }
   function ui(html, actions) {
-    box.innerHTML = '<b>🔐 Admin Vault</b> <button id="admClose">Tutup</button>' + html + '<p id="admMsg"></p>';
+    box.innerHTML = '<div class="adm-head">' + window.ADM_ICON + '<b>Admin Vault</b><button id="admClose">Tutup</button></div>' + html + '<p id="admMsg"></p>';
     box.querySelector('#admClose').onclick = () => box.close();
     for (const id in actions) box.querySelector('#' + id).onclick = () => actions[id]().catch(() => msg('Gagal terhubung'));
   }
@@ -43,10 +44,10 @@
   async function panel() {
     const r = await api('cctv', {});
     if (!r.ok) return login(true);
-    ui(`<p>CCTV: ${r.enabled ? 'AKTIF' : 'NONAKTIF'}</p><button id="admCctv">${r.enabled ? 'Matikan' : 'Nyalakan'}</button> <button id="admOdo">Reset odometer drift</button> <button id="admBio">Daftarkan sidik jari</button> <button id="admSim">Simulasi</button>`, {
-      admCctv: async () => { const x = await api('cctv', { enabled: !r.enabled }); if (x.ok) { show(x.enabled); await panel(); } else login(true); },
+    ui(`<p class="adm-badge ${r.enabled ? 'on' : 'off'}">CCTV Publik: ${r.enabled ? 'AKTIF' : 'NONAKTIF (Akses Admin Tetap Aktif)'}</p><label class="adm-row">CCTV untuk pengguna biasa<input type="checkbox" class="adm-switch" id="admCctv" ${r.enabled ? 'checked' : ''}></label> <button id="admOdo">Reset odometer drift</button> <button id="admBio">Daftarkan sidik jari</button> <button id="admSim">Simulasi</button>`, {
+      admCctv: async () => { const x = await api('cctv', { enabled: !r.enabled }); if (x.ok) await panel(); else login(true); },
       admBio: register,
-      admSim: async () => { const x = await api('trips', {}); if (x.ok) { box.close(); await window.openSimulasi(x.trips); } else login(true); },
+      admSim: async () => { const x = await api('trips', {}); if (x.ok) { box.close(); window.openSimulasi(x.trips); } else login(true); },
       admOdo: async () => { if (box.dataset.sure !== '1') { box.dataset.sure = '1'; return msg('Tekan sekali lagi untuk reset'); } box.dataset.sure = ''; const x = await api('odometer-reset', {}); msg(x.ok ? x.changed + ' sesi direset' : x.error); }
     });
   }
@@ -77,10 +78,14 @@
     openers.forEach((b) => b.remove()); openers = [];
     if (box) { box.remove(); box = null; }
     if (!base) return;
-    fetch(base + '/api/app-flags').then((r) => r.json()).then((f) => show(f.cctv !== false)).catch(() => {});
-    if (!user || String(user.email).toLowerCase() !== 'tebbyiliansyah29@gmail.com') return;
+    clearInterval(timer);
+    const admin = !!user && String(user.email).toLowerCase() === 'tebbyiliansyah29@gmail.com';
+    const flags = () => fetch(base + '/api/app-flags').then((r) => r.json()).then((f) => show(f.canAccessCctv !== false)).catch(() => {});
+    if (!admin) { window.stopSimulasi?.(); return void flags(); }
+    const grant = () => api('access').then((a) => a.ok ? show(true) : flags()).catch(flags);   // admin tetap punya akses
+    grant(); timer = setInterval(grant, 30 * 60000);
     box = document.createElement('dialog');
-    box.style.cssText = 'width:min(92vw,420px);max-height:85vh;overflow:auto;border-radius:14px';
+    box.className = 'adm-sheet';
     document.body.appendChild(box);
     opener(document.body, '🔐', 'position:fixed;top:calc(env(safe-area-inset-top,0px) + 64px);right:8px;z-index:9999;width:44px;height:44px;padding:0;background:Canvas');
     const slot = document.getElementById('adminVaultSlot');

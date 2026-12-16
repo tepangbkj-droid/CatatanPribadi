@@ -1,64 +1,100 @@
-// Mode SIMULASI (admin). Hanya berjalan di layar ini: tidak menulis ke server, riwayat, odometer, atau lokasi live.
-window.openSimulasi = async function (trips) {
-  if (!window.L) {
-    const base = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/';
-    document.head.insertAdjacentHTML('beforeend', `<link rel="stylesheet" href="${base}leaflet.css">`);
-    await new Promise((ok, no) => { const s = document.createElement('script'); s.src = base + 'leaflet.js'; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
-  }
-  const P = { 'Rumah Beji': [-6.373, 106.815], 'Green Pramuka Square': [-6.189, 106.874], 'Stasiun Cawang': [-6.2426, 106.8587], 'Stasiun Gondangdia': [-6.186, 106.8326] };
-  const usable = trips.filter((t) => t.route && t.route.length > 1);
-  const when = (ms) => new Date(ms).toLocaleString('id-ID');
-  const el = document.createElement('div');
-  el.style.cssText = 'position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;background:Canvas;color:CanvasText;padding:env(safe-area-inset-top) 6px 6px';
-  el.innerHTML = `<b style="background:#c00;color:#fff;text-align:center;padding:8px">SIMULASI — BUKAN LOKASI ASLI</b>
-  <div><select id="sT"><option value="">Titik manual</option>${usable.map((t, i) => `<option value="${i}">${when(t.startedAt)} · ${t.distKm} km · ${t.route.length} titik</option>`).join('')}</select>
-  <select id="sP">${Object.keys(P).map((k) => `<option>${k}</option>`).join('')}</select>
-  <label><input type="checkbox" id="sR">Balik rute</label> <label>Mulai <input type="datetime-local" id="sW"></label>
-  <label>km/jam <input id="sV" type="number" value="30" min="0" max="140" style="width:4em"></label>
-  <label>Arah° <input id="sH" type="number" value="0" min="0" max="359" style="width:4em"></label>
-  <label><input type="checkbox" id="sA" checked>ACC ON</label>
-  <label>Menit (0 = manual) <input id="sD" type="number" value="30" style="width:4em"></label>
-  <select id="sX"><option value="1">1×</option><option value="10">10×</option><option value="60">60×</option></select>
-  <button id="sGo">Putar</button> <button id="sStop">Stop</button> <button id="sNo">Tutup</button></div>
-  <div id="sI">Ketuk peta untuk memilih titik manual.</div><div id="sM" style="flex:1;min-height:200px"></div>`;
-  document.body.appendChild(el);
-  const $ = (id) => el.querySelector('#' + id);
-  const map = L.map($('sM')).setView(P['Rumah Beji'], 13);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(map);
-  const mark = L.circleMarker(P['Rumah Beji'], { color: '#c00', radius: 9 }).addTo(map).bindTooltip('SIMULASI', { permanent: true });
-  let timer = null, line = null, point = P['Rumah Beji'];
-  const stop = () => { clearInterval(timer); timer = null; };
-  const place = (p) => { point = p; mark.setLatLng(p); map.panTo(p); };
-  map.on('click', (e) => { stop(); place([e.latlng.lat, e.latlng.lng]); });
-  $('sP').onchange = () => { stop(); place(P[$('sP').value]); };
-  $('sStop').onclick = stop;
-  $('sNo').onclick = () => { stop(); map.remove(); el.remove(); };
-  $('sGo').onclick = () => {
-    stop(); if (line) line.remove(); line = null;
-    const t = usable[$('sT').value === '' ? -1 : +$('sT').value], x = +$('sX').value;
-    const t0 = $('sW').value ? new Date($('sW').value).getTime() : Date.now();
-    let route = null, cum = [0], dur = (+$('sD').value || 0) * 60, ms = 0, from = point;
-    if (t) {
-      route = $('sR').checked ? [...t.route].reverse() : t.route;
-      for (let i = 1; i < route.length; i++) cum.push(cum[i - 1] + map.distance(route[i - 1], route[i]));
-      dur = t.durationSec || cum[cum.length - 1] / 8;
-      line = L.polyline(route, { color: '#c00', dashArray: '6 8' }).addTo(map); map.fitBounds(line.getBounds());
+// Sandbox telemetri QA (admin). Lokal di perangkat ini: tidak mengubah data server, riwayat, odometer asli, atau lokasi yang dilihat orang lain.
+(function () {
+  window.ADM_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>';
+  document.head.insertAdjacentHTML('beforeend', `<style>
+  .adm-sheet{--b:rgba(255,255,255,.92);--f:#15202b;--c:rgba(127,127,127,.14);background:var(--b);color:var(--f);border:0;border-radius:20px;box-shadow:0 12px 40px rgba(0,0,0,.3);backdrop-filter:blur(16px);padding:16px;width:min(94vw,440px);max-height:80vh;overflow:auto;box-sizing:border-box;font:14px/1.4 system-ui}
+  @media(prefers-color-scheme:dark){.adm-sheet{--b:rgba(24,30,40,.94);--f:#eef2f7}}
+  div.adm-sheet{position:fixed;left:3vw;right:3vw;bottom:calc(env(safe-area-inset-bottom,0px) + 8px);margin:auto;z-index:10000;max-height:62vh}
+  .adm-sheet button,.adm-sheet input,.adm-sheet select{font:inherit;color:inherit;min-height:42px;border:0;border-radius:12px;background:var(--c);padding:0 12px;margin:3px 0;box-sizing:border-box}
+  .adm-sheet option{color:#000}.adm-sheet input[type=password],.adm-sheet input:not([type]),.adm-sheet select,.adm-sheet input[type=range]{width:100%}
+  .adm-head{display:flex;gap:8px;align-items:center}.adm-head b{flex:1;font-size:17px}
+  .adm-badge{border-radius:12px;padding:8px 12px;font-weight:600;background:#16a34a33}.adm-badge.off{background:#f59e0b44}
+  .adm-row{display:flex;justify-content:space-between;align-items:center}
+  .adm-sheet .adm-switch{appearance:none;width:52px;min-height:30px;border-radius:30px;padding:0;background:radial-gradient(circle at 15px 15px,#fff 11px,#8888 12px)}
+  .adm-sheet .adm-switch:checked{background:radial-gradient(circle at 37px 15px,#fff 11px,#16a34a 12px)}
+  .sim-badge{position:fixed;top:calc(env(safe-area-inset-top,0px) + 4px);left:50%;transform:translateX(-50%);z-index:10001;background:#dc2626;color:#fff;border-radius:99px;padding:5px 14px;font:700 12px system-ui;white-space:nowrap}
+  </style>`);
+  const maps = [];
+  window.L?.Map.addInitHook(function () { maps.push(this); });
+  let close = null;
+  window.stopSimulasi = () => close?.();
+  window.openSimulasi = function (trips) {
+    close?.();
+    if (!window.L) return alert('Peta belum siap, coba lagi.');
+    const usable = trips.filter((t) => t.route && t.route.length > 1);
+    const el = document.createElement('div'), badge = document.createElement('div');
+    el.className = 'adm-sheet'; badge.className = 'sim-badge'; badge.textContent = 'MODE SIMULASI QA AKTIF';
+    el.innerHTML = `<div class="adm-head">${window.ADM_ICON}<b>Sandbox Telemetri</b><button id="sMin">Kecilkan</button></div><div id="sHud" class="adm-badge off">Ketuk peta untuk memindahkan titik</div>
+    <div id="sBody"><div id="sMap" style="height:180px;border-radius:14px"></div>
+    <input id="sQ" placeholder="Lat,Lng atau nama tempat"><button id="sFind">Pindahkan</button> <button id="sFence">Geofence uji 100 m</button>
+    <label>Kecepatan <output id="oV">30</output> km/jam<input type="range" id="sV" min="0" max="120" value="30"></label>
+    <label>Akurasi <output id="oA">8</output> m<input type="range" id="sA" min="3" max="50" value="8"></label>
+    <label class="adm-row">ACC<input type="checkbox" class="adm-switch" id="sAcc" checked></label>
+    <button id="sFrom">Jadikan titik awal</button> <button id="sTo">Rute ke titik ini</button>
+    <select id="sTrip"><option value="">Pilih riwayat perjalanan…</option>${usable.map((t, i) => `<option value="${i}">${new Date(t.startedAt).toLocaleString('id-ID')} · ${t.distKm} km</option>`).join('')}</select>
+    <label class="adm-row"><span>Balik rute</span><input type="checkbox" class="adm-switch" id="sRev"></label>
+    <button id="sPlay">Play</button> <button id="sPause">Pause</button> <button id="sStop">Stop</button>
+    <select id="sRate">${[1, 2, 5, 10].map((n) => `<option value="${n}">${n}×</option>`).join('')}</select>
+    <input type="range" id="sSeek" min="0" max="1000" value="0" aria-label="Progres rute"></div>
+    <button id="sEnd" style="width:100%;background:#dc2626;color:#fff">Hentikan Simulasi &amp; Kembali ke GPS Asli</button>`;
+    document.body.append(badge, el);
+    const $ = (id) => el.querySelector('#' + id);
+    let here = L.latLng(-6.373, 106.815), from = null, path = [here], cum = [0], at = 0, odo = 0, head = 0, playing = false, fence = null;
+    const own = L.map($('sMap')).setView(here, 14);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(own);
+    const layers = [own, ...maps.filter((m) => m !== own && m.getContainer().isConnected)].map((m) => ({
+      m, dot: L.circleMarker(here, { color: '#dc2626', radius: 9, fillOpacity: .9 }).bindTooltip('SIMULASI', { permanent: true }).addTo(m),
+      acc: L.circle(here, { radius: 8, color: '#dc2626', weight: 1 }).addTo(m),
+    }));
+    const total = () => cum[cum.length - 1];
+    function draw() {
+      for (const l of layers) { l.dot.setLatLng(here); l.acc.setLatLng(here).setRadius(+$('sA').value); if (l.m._loaded) l.m.panTo(here, { animate: false }); }
+      const v = playing && $('sAcc').checked ? $('sV').value : 0;
+      $('sHud').textContent = `${v} km/jam · arah ${Math.round(head)}° · odo uji ${(odo / 1000).toFixed(2)} km · ±${$('sA').value} m · ACC ${$('sAcc').checked ? 'ON' : 'OFF'}` + (fence ? (own.distance(here, fence.getLatLng()) <= 100 ? ' · DALAM geofence' : ' · LUAR geofence') : '');
     }
-    timer = setInterval(() => {
-      ms += 500 * x; let sec = ms / 1000; const end = dur > 0 && sec >= dur; if (end) sec = dur;
-      let p, v = +$('sV').value || 0;
-      if (route) {
-        const d = cum[cum.length - 1] * sec / dur; let i = 1; while (i < cum.length - 1 && cum[i] < d) i++;
-        const f = Math.min(1, (d - cum[i - 1]) / (cum[i] - cum[i - 1] || 1)), a = route[i - 1], b = route[i];
-        p = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]; v = cum[cum.length - 1] / dur * 3.6;
-        mark.setLatLng(p); point = p;
-      } else {
-        if (!$('sA').checked) v = 0;
-        const m = v / 3.6 * sec, h = (+$('sH').value || 0) * Math.PI / 180;
-        place([from[0] + m * Math.cos(h) / 111320, from[1] + m * Math.sin(h) / (111320 * Math.cos(from[0] * Math.PI / 180))]);
-      }
-      $('sI').textContent = `SIMULASI · ${when(t0 + sec * 1000)} · ${Math.round(v)} km/jam · ACC ${$('sA').checked ? 'ON' : 'OFF'}`;
-      if (end) stop();
+    function setPath(pts) {
+      playing = false; path = pts.map((p) => L.latLng(p)); cum = [0]; at = 0;
+      for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + own.distance(path[i - 1], path[i]));
+      here = path[0]; $('sSeek').value = 0; if (path.length > 1) own.fitBounds(L.latLngBounds(path)); draw();
+    }
+    function seek(m) {
+      at = Math.max(0, Math.min(total(), m)); if (path.length < 2) return;
+      let i = 1; while (i < path.length - 1 && cum[i] < at) i++;
+      const a = path[i - 1], b = path[i], f = (at - cum[i - 1]) / (cum[i] - cum[i - 1] || 1);
+      here = L.latLng(a.lat + (b.lat - a.lat) * f, a.lng + (b.lng - a.lng) * f);
+      head = (Math.atan2((b.lng - a.lng) * Math.cos(a.lat * Math.PI / 180), b.lat - a.lat) * 180 / Math.PI + 360) % 360;
+      $('sSeek').value = 1000 * at / (total() || 1); draw();
+    }
+    const timer = setInterval(() => {
+      if (!playing || !$('sAcc').checked) return;
+      const step = $('sV').value / 3.6 * 0.5 * $('sRate').value, before = at;
+      seek(at + step); odo += at - before; if (at >= total()) { playing = false; } draw();
     }, 500);
+    own.on('click', (e) => setPath([e.latlng]));
+    $('sFind').onclick = async () => {
+      const q = $('sQ').value.trim(), m = q.match(/^(-?[\d.]+)\s*,\s*(-?[\d.]+)$/);
+      if (m) return setPath([[+m[1], +m[2]]]);
+      const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(q)).then((x) => x.json()).catch(() => []);
+      if (r[0]) { setPath([[+r[0].lat, +r[0].lon]]); own.setView(here, 16); } else $('sHud').textContent = 'Tempat tidak ditemukan';
+    };
+    $('sFence').onclick = () => { fence?.remove(); fence = L.circle(here, { radius: 100, color: '#2563eb' }).addTo(own); draw(); };
+    $('sFrom').onclick = () => { from = here; $('sHud').textContent = 'Titik awal disimpan. Ketuk tujuan, lalu "Rute ke titik ini".'; };
+    $('sTo').onclick = async () => {
+      if (!from) return void ($('sHud').textContent = 'Pilih titik awal dulu');
+      const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${from.lng},${from.lat};${here.lng},${here.lat}?overview=full&geometries=geojson`).then((x) => x.json()).catch(() => null);
+      if (r?.routes?.[0]) setPath(r.routes[0].geometry.coordinates.map((c) => [c[1], c[0]])); else $('sHud').textContent = 'Rute tidak tersedia';
+    };
+    const trip = () => { const t = usable[$('sTrip').value]; if ($('sTrip').value !== '' && t) setPath($('sRev').checked ? [...t.route].reverse() : t.route); };
+    $('sTrip').onchange = trip; $('sRev').onchange = trip;
+    $('sPlay').onclick = () => { if (at >= total()) seek(0); playing = path.length > 1; };
+    $('sPause').onclick = () => { playing = false; draw(); };
+    $('sStop').onclick = () => { playing = false; odo = 0; seek(0); draw(); };
+    $('sSeek').oninput = () => seek($('sSeek').value / 1000 * total());
+    for (const [s, o] of [['sV', 'oV'], ['sA', 'oA']]) $(s).oninput = () => { $(o).value = $(s).value; draw(); };
+    $('sAcc').onchange = draw;
+    $('sMin').onclick = () => { $('sBody').hidden = !$('sBody').hidden; own.invalidateSize(); };
+    close = () => { clearInterval(timer); for (const l of layers) { l.dot.remove(); l.acc.remove(); } own.remove(); el.remove(); badge.remove(); close = null; };
+    $('sEnd').onclick = close;
+    draw();
   };
-};
+})();
