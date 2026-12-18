@@ -263,6 +263,9 @@ function headerProfiles(env, target) {
     list.push(origin ? { name: k, origin, referer: origin + "/" } : { name: "none", origin: "", referer: "" });
   };
   if (env.CCTV_REFERER) { try { add(new URL(env.CCTV_REFERER).origin); } catch (e) { /* abaikan */ } }
+  if (/^(dki-jkt\.balitower\.co\.id|jakcctv\.jakarta\.go\.id)$/.test(host)) add("https://jakcctv.jakarta.go.id");
+  if (host === "atcs-dishub.bandung.go.id") add("https://atcs-dishub.bandung.go.id");
+  if (host === "cctvjss.jogjakota.go.id") add("https://cctv.jogjakota.go.id");
   if (/(^|\.)atcsindonesia\.com$/i.test(host)) { seen.add("atcs-cctv"); list.push({ name: "atcs-cctv", origin: "https://atcsindonesia.com", referer: "https://atcsindonesia.com/cctv" }); add(target.origin); }
   SOURCE_ORIGINS.forEach((s) => { if (s[0].test(host)) s[1].forEach(add); });
   add(target.origin);
@@ -275,6 +278,7 @@ function headerProfiles(env, target) {
   if (i > 0) list.unshift(list.splice(i, 1)[0]);
   return list.slice(0, 6);
 }
+let uaSeq = 0;
 const UA_ROTATE = [
   "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36",
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
@@ -404,7 +408,7 @@ async function handleProxy(req, env) {
     const f = await fetchFirst(req, env, self, cands, ov);
     if (f.err && bm && !retried5xx && (f.err.upstreamStatus === 404 || f.err.upstreamStatus === 502 || f.err.upstreamStatus === 504)) {      // 404/502/504: 1x ulang cepat (jeda 700 ms), UA berganti + Referer /cctv
       retried5xx = true; await new Promise((ok) => setTimeout(ok, 700));
-      ov = { name: "atcs-5xx-retry", origin: "https://atcsindonesia.com", referer: "https://atcsindonesia.com/cctv", ua: UA_ROTATE[(Date.now() >> 10) % UA_ROTATE.length] };
+      ov = { name: "atcs-5xx-retry", origin: "https://atcsindonesia.com", referer: "https://atcsindonesia.com/cctv", ua: UA_ROTATE[uaSeq++ % UA_ROTATE.length] };
       continue;
     }
     if (f.err && bm && !resolved && (f.err.upstreamStatus === 404 || f.err.upstreamStatus === 502 || f.err.upstreamStatus === 504)) {      // masih gagal: resolusi ulang URL stream dari direktori Balitower/ATCS
@@ -596,6 +600,7 @@ export default {
       try { return await handleHealth(req, env, ctx); }
       catch (e) { return jsonRes({ ok: false, error: "health gagal: " + String((e && e.message) || e).slice(0, 80) }, 500, env, req); }
     }
+    if (env.CCTV_SKIP_DEAD === "1" && path.startsWith("/api/proxy/cctv/balitower-m/")) return jsonRes({ ok: false, externalOnly: true }, 404, env, req);
     if (path.startsWith("/api/admin/")) return handleAdmin(req, env, { corsHeaders });
     if (path === "/api/app-flags") { const on = await cctvEnabled(env); return jsonRes({ canAccessCctv: on, cctvPublicEnabled: on }, 200, env, req); }
     // CCTV dimatikan: jawab kosong 200 tanpa pesan apa pun

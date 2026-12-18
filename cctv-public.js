@@ -59,6 +59,7 @@
     try { hMem = JSON.parse(lsGet(HEALTH_KEY) || '{}') || {}; } catch (e) { hMem = {}; }
     return hMem;
   }
+  try { if (!lsGet('tc_cd_reset_464')) { var old = hLoad(); Object.keys(old).forEach(function (k) { if (k.indexOf('balitower-m-') === 0) delete old[k]; }); lsSet(HEALTH_KEY, JSON.stringify(old)); lsSet('tc_cd_reset_464', '1'); } } catch (e) {}
   function hSave() {
     var o = hLoad(), now = Date.now(), ks = Object.keys(o);
     ks.forEach(function (k) { var r = o[k]; if (!(r.cd > now) && !(r.f > 0) && now - (r.okAt || 0) > 7 * 86400e3) delete o[k]; });   // buang catatan lama yang sehat
@@ -422,6 +423,17 @@
     return { stop: stop };
   }
   function mount(cam, box, opts) {
+    if (cam && cam.externalOnly) {   // cpv-external: tidak diputar di aplikasi, hanya tautan ke situs sumber
+      closePlayer(); box.innerHTML = '';
+      var wrap = document.createElement('div'), tag = document.createElement('div'), a = document.createElement('a');
+      wrap.style.cssText = 'display:flex;flex-direction:column;gap:12px;align-items:center;padding:28px 12px';
+      tag.textContent = 'Eksternal (ATCS Indonesia)';
+      tag.style.cssText = 'padding:4px 12px;border-radius:99px;background:#f59e0b;color:#111;font-weight:600';
+      a.textContent = 'Buka Live di ATCS Indonesia'; a.href = cam.externalUrl; a.target = '_blank'; a.rel = 'noopener';
+      a.style.cssText = 'padding:10px 16px;border-radius:99px;background:#2563eb;color:#fff;text-decoration:none';
+      wrap.appendChild(tag); wrap.appendChild(a); box.appendChild(wrap);
+      return { destroy: function () { box.innerHTML = ''; }, stop: function () {} };
+    }
     var w = watchStart(box, opts), h = mountBase(cam, box);
     if (w && h) { var d = h.destroy; h.destroy = function () { w.stop(); return d.apply(h, arguments); }; }
     return h;
@@ -455,7 +467,7 @@
       message(stage, 'Memeriksa kamera…', '', true);
       resolveCam(cam).then(function (r) {
         if (cleaned || stage !== my) return;                        // sudah ditutup/dihentikan selagi memeriksa
-        if (!r.ok) { if (!r.net) hFail(cam.id); message(stage, 'Kamera tidak dapat dibuka', r.reason); return; }
+        if (!r.ok) { var PERANTARA_403 = /403/.test(r.reason) && /balitower-m\//.test(String(cam.relPath || '')); if (!r.net && !PERANTARA_403) hFail(cam.id); message(stage, 'Kamera tidak dapat dibuka', r.reason); return; }
         var m = stage.querySelector('.cpv-msg'); if (m) m.remove();
         if (r.kind === 'image') disposers.push(mountImage(cam, stage, null));
         else disposers.push(mountHls({ id: cam.id, title: cam.title, streamUrls: [cam.streamUrl] }, stage, onHlsFail));
@@ -499,7 +511,11 @@
       starter();
       stopT = setTimeout(function () { halt('Pemutaran dihentikan otomatis setelah 3 menit untuk menghemat kuota.'); }, STOP_AFTER_MS);
     }
-    function onVis() { if (document.hidden && stage) halt('Pemutaran dijeda karena aplikasi berada di latar belakang.'); }
+    var resumeOnShow = false;
+    function onVis() {
+      if (document.hidden && stage) { resumeOnShow = true; halt('Pemutaran dijeda karena aplikasi berada di latar belakang.'); }
+      else if (!document.hidden && resumeOnShow) { resumeOnShow = false; run(); }
+    }
 
     if (starter) {
       if (!rowHolder) rowHolder = actions(cam);
@@ -558,7 +574,12 @@
   }
   function expandStatic(d) {
     var n = d.count, out = new Array(n);
+    var DEAD_PREFIX = '/api/proxy/cctv/balitower-m/';   // sumber atcsindonesia menolak (403)
     for (var i = 0; i < n; i++) out[i] = expandOne(d, i);
+    out.forEach(function (c, i) {
+      if (String(d.u[i] || '').indexOf(DEAD_PREFIX) !== 0) return;
+      c.externalOnly = true; c.recordable = false; c.externalUrl = 'https://atcsindonesia.com/cctv?id=' + encodeURIComponent(d.i[i]);
+    });
     return out;
   }
   function fetchStatic(url) {

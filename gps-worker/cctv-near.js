@@ -17,7 +17,7 @@ import { telegram, telegramConfig } from "./geo.js";
 import { proximityClip, readStoredClip, deleteStoredClip, getAutoSwitch } from "./cctv.js";
 import { sendClipVideo } from "./tg-video.js";
 import { DJKA_CAMERAS } from "./djka.js";
-import { recStep, recFinish, newRec, hasStream } from "./cctvrec.js";
+import { recStep, recFinish, newRec, hasStream, isDead } from "./cctvrec.js";
 import { smoothFix, HARD_REJECT } from "./gpsfix.js";
 
 const R_DEFAULT = 60, R_DJKA_DEFAULT = 150, LEAVE_EXTRA_M = 120, PEND_MAX_MS = 12 * 60000, NOTIFY_CD_MS = 10 * 60000;   // 60 m CCTV jalan/ATCS, 150 m stasiun DJKA; 1 rekaman / 10 menit per (subjek, kamera)
@@ -143,7 +143,7 @@ export async function cctvProximityTick(env, ent) {
     st.in = st.in || {};
     const off = await offLoad(env, now);
     // hanya kamera yang BISA direkam (stream HLS publik / peron DJKA); intranet, portal, YouTube, dan kamera yang sedang masa istirahat offline dilewati
-    const fresh = camerasNear(seg, cur, R, Rd).filter((c) => (c.djka || hasStream(c.id)) && !isOff(off, c.id, now) && now - (st.cd[c.id] || 0) > NOTIFY_CD_MS && !st.in[c.id]).slice(0, MAX_CAMS);   // kamera yang sudah "di dalam radius" (mis. motor parkir) tidak memicu ulang tiap 15 menit
+    const fresh = camerasNear(seg, cur, R, Rd).filter((c) => (c.djka || hasStream(c.id)) && !(env.CCTV_SKIP_DEAD === "1" && isDead(c.id)) && !isOff(off, c.id, now) && now - (st.cd[c.id] || 0) > NOTIFY_CD_MS && !st.in[c.id]).slice(0, MAX_CAMS);   // kamera yang sudah "di dalam radius" (mis. motor parkir) tidak memicu ulang tiap 15 menit
     const captureOn = await getAutoSwitch(env, ent.kind === "vehicle" ? "motor" : "family");        // auto_cctv_capture_motor / auto_cctv_capture_family (D1 kv; bawaan ON)
     if (fresh.length && captureOn && Object.keys(st.pend).length < MAX_PEND) {
       const lines = [], buttons = [], kind = ent.kind === "vehicle" ? "🏍️" : "👤";

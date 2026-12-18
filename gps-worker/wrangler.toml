@@ -24,6 +24,7 @@ binding = "AUDIO"
 bucket_name = "gps-audio"
 
 [vars]
+CCTV_SKIP_DEAD = "1"   # "0" bila atcsindonesia sudah bisa diakses lagi
 # Asal (origin) yang boleh memanggil Worker. Harus persis origin GitHub Pages (tanpa path, tanpa garis miring akhir).
 ALLOW_ORIGIN = "https://tepangbkj-droid.github.io"
 TIMEZONE = "7"
@@ -53,6 +54,7 @@ IOPGPS_NAME = "Motor GS10G"
 # Proxy juga hanya melayani permintaan yang Origin/Referer-nya sama dengan ALLOW_ORIGIN (di atas), ditambah otomatis origin
 # APK/WebView Capacitor (https://localhost, http://localhost, capacitor://localhost, ionic://localhost) yang ditulis di entry.js.
 CCTV_PROXY_HOSTS = """\
+  dki-jkt.balitower.co.id,jakcctv.jakarta.go.id,atcs-dishub.bandung.go.id,cctvjss.jogjakota.go.id,\
   *.atcsindonesia.com,*.binamarga.pu.go.id,*.jasamarga.com,*.balitower.co.id,*.jakarta.go.id,\
   atcsindonesia.com,pelindung.bandung.go.id,transcode.baliprov.go.id,cctv.asahankab.go.id,balitower.co.id,jasamarga.com,acehtengahkab.go.id,app-intracs.co.id,\
   badilag.net,balangankab.go.id,bandaacehkota.info,bandung.go.id,bandungkab.go.id,\

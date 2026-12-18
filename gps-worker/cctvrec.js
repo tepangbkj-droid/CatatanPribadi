@@ -23,6 +23,8 @@ function streamOf(camId) {
 }
 /** pathQuery proxy internal untuk kamera katalog (id geo), atau null bila tak ada alamat stream publik. */
 /** Kamera katalog punya alamat stream HLS publik yang bisa direkam? (tanpa itu: intranet / YouTube / portal / embed). */
+const DEAD_PREFIX = "/api/proxy/cctv/balitower-m/";   // sumber atcsindonesia menolak (403)
+export function isDead(camId) { return String(streamOf(camId) || "").startsWith(DEAD_PREFIX); }
 export function hasStream(camId) { return !!streamOf(camId); }
 export function proxyPathFor(camId) {
   const u = streamOf(camId); if (!u) return null;
