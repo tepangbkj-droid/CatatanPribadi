@@ -44,6 +44,7 @@
 // =====================================================================================
 import base from "./index.js";
 import { handleAdmin } from "./admin.js";
+import { gpsGate, handleGpsAccess } from "./gpsaccess.js";
 import { cctvEnabled, canCctv } from "./admin-core.js";
 import { handleTrafficTile, handleTrafficStatus, handleCorridorCheck } from "./traffic.js";
 import { handleSnapRoads } from "./snap.js";
@@ -655,6 +656,8 @@ export default {
     if (path === "/api/push/register-fcm") return handleRegisterFcm(req, env, ctx);
     if (path === "/api/family/sos/ack") return handleFamilySosAck(req, env, ctx);
     // --- GPS tracker GS10G (portal IOPGPS): rute baru + UI lama dilayani dari data GS10G bila IOPGPS_PRIMARY != "0" ---
+    if (path.startsWith("/api/gps-access/")) return handleGpsAccess(req, env, corsHeaders(env, req));
+    if (path === "/pos" || path === "/alarms" || path === "/api/sync" || path.startsWith("/api/device/")) { const g = await gpsGate(env, req, corsHeaders(env, req)); if (g) return g; }
     if (path.startsWith("/api/device/") || path.startsWith("/api/auth/biometric/") || path.startsWith("/api/admin/iopgps-")) { const ir = await handleIop(req, env, ctx); if (ir) return ir; }
     // Tracker lama (CantrackPortal) DIMATIKAN: /pos, /api/sync, /alarms selalu dilayani dari GS10G. Nyalakan lagi hanya dengan var LEGACY_TRACKER = "1".
     if (req.method === "GET" && (path === "/pos" || path === "/api/sync" || path === "/alarms") && env.LEGACY_TRACKER !== "1") return handleCompat(req, env, ctx, path);

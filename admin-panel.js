@@ -60,12 +60,19 @@
     vault = r.token; await panel();
     if (r.recovery) msg('SIMPAN 8 kode pemulihan (hanya tampil sekali): ' + r.recovery.join(' '));
   }
+  async function gpsList() {
+    const x = await api('gps-list', {}); if (!x.ok) return msg(x.error);
+    const esc = (t) => String(t).replace(/[&<>"]/g, (c) => '&#' + c.charCodeAt(0) + ';');
+    ui('<p><b>Akses GPS Anggota</b></p>' + (x.rows.map((m, i) => '<div class="adm-row"><span>' + esc(m.email) + ' · ' + m.status + '</span><span><button data-i="' + i + '" data-s="approved">Setujui</button><button data-i="' + i + '" data-s="rejected">Tolak</button></span></div>').join('') || '<p>Belum ada permintaan.</p>') + '<button id="admBack">Kembali</button>', { admBack: panel });
+    box.querySelectorAll('button[data-s]').forEach((b) => { b.onclick = async () => { await api('gps-set', { email: x.rows[+b.dataset.i].email, status: b.dataset.s }); gpsList(); }; });
+  }
   async function panel() {
     const r = await api('cctv', {});
     if (!r.ok) return login(true);
-    ui(`<p class="adm-badge ${r.enabled ? 'on' : 'off'}">CCTV Publik: ${r.enabled ? 'AKTIF' : 'NONAKTIF (Akses Admin Tetap Aktif)'}</p><label class="adm-row">CCTV untuk pengguna biasa<input type="checkbox" class="adm-switch" id="admCctv" ${r.enabled ? 'checked' : ''}></label> <label class="adm-row">Tampilkan CCTV di akun saya<input type="checkbox" class="adm-switch" id="admMine" ${mine() ? 'checked' : ''}></label><button id="admOdo">Reset odometer drift</button> <button id="admBio">Daftarkan sidik jari</button> <button id="admSim">Simulasi</button>`, {
+    ui(`<p class="adm-badge ${r.enabled ? 'on' : 'off'}">CCTV Publik: ${r.enabled ? 'AKTIF' : 'NONAKTIF (Akses Admin Tetap Aktif)'}</p><label class="adm-row">CCTV untuk pengguna biasa<input type="checkbox" class="adm-switch" id="admCctv" ${r.enabled ? 'checked' : ''}></label> <label class="adm-row">Tampilkan CCTV di akun saya<input type="checkbox" class="adm-switch" id="admMine" ${mine() ? 'checked' : ''}></label><button id="admGps">Persetujuan Akses GPS</button> <button id="admOdo">Reset odometer drift</button> <button id="admBio">Daftarkan sidik jari</button> <button id="admSim">Simulasi</button>`, {
       admCctv: async () => { const x = await api('cctv', { enabled: !r.enabled }); if (x.ok) await panel(); else login(true); },
       admMine: async () => { localStorage.setItem('adm_cctv_off', mine() ? '1' : '0'); show(mine()); },
+      admGps: gpsList,
       admBio: register,
       admSim: async () => { const x = await api('trips', {}); if (x.ok) { box.close(); window.openSimulasi(x.trips); } else login(true); },
       admOdo: async () => { if (box.dataset.sure !== '1') { box.dataset.sure = '1'; return msg('Tekan sekali lagi untuk reset'); } box.dataset.sure = ''; const x = await api('odometer-reset', {}); msg(x.ok ? x.changed + ' sesi direset' : x.error); }

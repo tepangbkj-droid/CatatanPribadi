@@ -146,3 +146,6 @@ CREATE INDEX IF NOT EXISTS idx_vehicle_trip_live_upd ON vehicle_trip_live(update
 CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);
 CREATE TABLE IF NOT EXISTS admin_security (id INTEGER PRIMARY KEY CHECK (id=1), totp_secret_enc TEXT, totp_enabled INTEGER NOT NULL DEFAULT 0, recovery_hashes TEXT, failed_attempts INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0, pass_salt TEXT, pass_hash TEXT);
 INSERT OR IGNORE INTO admin_security(id) VALUES(1);
+
+CREATE TABLE IF NOT EXISTS gps_access (email TEXT PRIMARY KEY, uid TEXT, status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')), requested_at INTEGER, decided_at INTEGER);
+CREATE INDEX IF NOT EXISTS idx_gps_access_status ON gps_access(status);

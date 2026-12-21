@@ -75,6 +75,12 @@ export async function handleAdmin(req, env, { corsHeaders }) {
     if (path === "trips") return out({ ok: true, trips: await listTrips(env, 30) });
     if (path === "bio-options") return out(await bioRegisterOptions(env, req, who));
     if (path === "bio-register") return out(await bioRegisterVerify(env, req, who, b));
+    if (path === "gps-list") return out({ ok: true, rows: (await env.DB.prepare("SELECT email,status,requested_at FROM gps_access ORDER BY requested_at DESC LIMIT 100").all()).results });
+    if (path === "gps-set") {
+      if (!["approved", "rejected", "pending"].includes(b.status) || !/^[^\s@]{1,64}@[^\s@]{1,128}$/.test(String(b.email || ""))) return out({ ok: false, error: "data tidak valid" }, 400);
+      await env.DB.prepare("UPDATE gps_access SET status=?, decided_at=? WHERE email=?").bind(b.status, now, String(b.email).toLowerCase()).run();
+      return out({ ok: true });
+    }
     if (path === "cctv") {
       if (typeof b.enabled === "boolean") await env.DB.prepare("INSERT OR REPLACE INTO app_settings(key,value,updated_at) VALUES('cctv_public_enabled',?,?)").bind(b.enabled ? "1" : "0", now).run();
       return out({ ok: true, enabled: await C.cctvEnabled(env) });
