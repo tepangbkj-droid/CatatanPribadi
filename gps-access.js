@@ -23,7 +23,7 @@
       const url = typeof input === 'string' ? input : input.url;
       if (res.status === 403 && url.indexOf(W) === 0 && /\/(pos|alarms|api\/sync|api\/device\/)/.test(url)) {
         const j = await res.clone().json().catch(() => null);
-        if (j && j.allowed === false) show(j.status);
+        if (j && j.allowed === false && !j.hidden) show(j.status);
       }
     } catch (e) {}
     return res;

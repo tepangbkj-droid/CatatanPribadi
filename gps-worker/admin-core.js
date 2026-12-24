@@ -36,6 +36,11 @@ export async function cctvEnabled(env) {   // status CCTV PUBLIK
   const r = await env.DB.prepare("SELECT value FROM app_settings WHERE key IN ('cctv_public_enabled','cctv_enabled') ORDER BY key DESC LIMIT 1").first().catch(() => null);
   return !r || r.value !== "0";
 }
+export async function gpsPublicEnabled(env) {   // GPS kendaraan terlihat oleh anggota lain?
+  if (!env.DB) return true;
+  const r = await env.DB.prepare("SELECT value FROM app_settings WHERE key='gps_public_enabled'").first().catch(() => null);
+  return !r || r.value !== "0";
+}
 // Izin admin untuk permintaan media (<video>/HLS tidak bisa membawa token): diikat ke IP + User-Agent, 2 jam.
 const grantKey = async (req) => "cctv_grant:" + await sha((req.headers.get("cf-connecting-ip") || "") + "|" + (req.headers.get("user-agent") || ""));
 export async function cctvGrant(env, req, now = Date.now()) {

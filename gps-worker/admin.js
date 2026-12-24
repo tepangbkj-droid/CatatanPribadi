@@ -75,6 +75,10 @@ export async function handleAdmin(req, env, { corsHeaders }) {
     if (path === "trips") return out({ ok: true, trips: await listTrips(env, 30) });
     if (path === "bio-options") return out(await bioRegisterOptions(env, req, who));
     if (path === "bio-register") return out(await bioRegisterVerify(env, req, who, b));
+    if (path === "gps-vis") {
+      if (typeof b.enabled === "boolean") await env.DB.prepare("INSERT OR REPLACE INTO app_settings(key,value,updated_at) VALUES('gps_public_enabled',?,?)").bind(b.enabled ? "1" : "0", now).run();
+      return out({ ok: true, enabled: await C.gpsPublicEnabled(env) });
+    }
     if (path === "gps-list") return out({ ok: true, rows: (await env.DB.prepare("SELECT email,status,requested_at FROM gps_access ORDER BY requested_at DESC LIMIT 100").all()).results });
     if (path === "gps-set") {
       if (!["approved", "rejected", "pending"].includes(b.status) || !/^[^\s@]{1,64}@[^\s@]{1,128}$/.test(String(b.email || ""))) return out({ ok: false, error: "data tidak valid" }, 400);

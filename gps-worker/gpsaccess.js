@@ -1,6 +1,6 @@
 // Persetujuan akses data GPS motor: admin tetap penuh, anggota lain harus 'approved' di D1.
 import { verifyFirebaseToken, rateLimit } from "./security.js";
-import { isAdminEmail } from "./admin-core.js";
+import { isAdminEmail, gpsPublicEnabled } from "./admin-core.js";
 export const decide = (email, status) => (isAdminEmail(email) || status === "approved") ? { allowed: true, status: "approved" } : { allowed: false, status: status || "pending" };
 const DDL = "CREATE TABLE IF NOT EXISTS gps_access (email TEXT PRIMARY KEY, uid TEXT, status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')), requested_at INTEGER, decided_at INTEGER)";
 async function identify(env, req) {
@@ -19,10 +19,11 @@ async function statusOf(env, who) {
 /** null = lanjut; Response = ditolak. Tanpa token Firebase hanya ditolak bila GPS_APPROVAL_STRICT = "1". */
 export async function gpsGate(env, req, cors) {
   if (req.method === "OPTIONS" || !env.DB) return null;
-  const deny = (status) => Response.json({ allowed: false, status }, { status: 403, headers: { ...cors, "cache-control": "no-store" } });
+  const deny = (status, hidden) => Response.json({ allowed: false, status, hidden: !!hidden }, { status: 403, headers: { ...cors, "cache-control": "no-store" } });
   let who; try { who = await identify(env, req); } catch (e) { return null; }   // token rusak: ditolak oleh autentikasi lama
   if (!who) return env.GPS_APPROVAL_STRICT === "1" ? deny("pending") : null;
   const d = await statusOf(env, who);
+  if (d.allowed && !isAdminEmail(who.verified ? who.email : "") && !(await gpsPublicEnabled(env))) return deny("hidden", true);   // disembunyikan admin: senyap
   return d.allowed ? null : deny(d.status);
 }
 export async function handleGpsAccess(req, env, cors) {

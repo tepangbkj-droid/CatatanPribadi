@@ -45,7 +45,7 @@
 import base from "./index.js";
 import { handleAdmin } from "./admin.js";
 import { gpsGate, handleGpsAccess } from "./gpsaccess.js";
-import { cctvEnabled, canCctv } from "./admin-core.js";
+import { cctvEnabled, canCctv, gpsPublicEnabled } from "./admin-core.js";
 import { handleTrafficTile, handleTrafficStatus, handleCorridorCheck } from "./traffic.js";
 import { handleSnapRoads } from "./snap.js";
 import { handleDjka } from "./djka.js";
@@ -603,7 +603,7 @@ export default {
     }
     if (env.CCTV_SKIP_DEAD === "1" && path.startsWith("/api/proxy/cctv/balitower-m/")) return jsonRes({ ok: false, externalOnly: true }, 404, env, req);
     if (path.startsWith("/api/admin/")) return handleAdmin(req, env, { corsHeaders });
-    if (path === "/api/app-flags") { const on = await cctvEnabled(env); return jsonRes({ canAccessCctv: on, cctvPublicEnabled: on }, 200, env, req); }
+    if (path === "/api/app-flags") { const on = await cctvEnabled(env); return jsonRes({ canAccessCctv: on, cctvPublicEnabled: on, gpsVisible: await gpsPublicEnabled(env) }, 200, env, req); }
     // CCTV dimatikan: jawab kosong 200 tanpa pesan apa pun
     if (req.method === "GET" && /^\/api\/(cctv(?!-points)|djka|proxy-cctv|proxy\/cctv)/.test(path) && !(await canCctv(env, req))) return jsonRes({ ok: false }, 403, env, req);
     if (path === "/api/djka/hls" || path === "/api/djka/snapshot") return handleDjka(req, env, ctx, { jsonRes, appCheck });    // CCTV Stasiun DJKA: relay cookie WAF + Referer

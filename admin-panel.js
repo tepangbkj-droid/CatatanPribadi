@@ -5,6 +5,9 @@
   css.textContent = '#cctvForm,#cctvList,[data-mk="cctv"],[data-mk="pub"],[data-mk="add"],[data-locact^="cctv"]{display:none!important}';
   const show = (on) => { window.__noCctv = !on; if (on) css.remove(); else document.head.appendChild(css); };
   let timer = null;
+  const gcss = document.createElement('style');
+  gcss.textContent = '[data-sb="kendaraan"],#btnTabKendaraan{display:none!important}';
+  const hideGps = (on) => { if (on) document.head.appendChild(gcss); else gcss.remove(); };
   const mine = () => localStorage.getItem('adm_cctv_off') !== '1';   // admin boleh mematikan CCTV untuk dirinya sendiri (perangkat ini)
   const API = 'https://gps-worker.tepangbkj8.workers.dev';
   async function api(path, body) {
@@ -67,10 +70,11 @@
     box.querySelectorAll('button[data-s]').forEach((b) => { b.onclick = async () => { await api('gps-set', { email: x.rows[+b.dataset.i].email, status: b.dataset.s }); gpsList(); }; });
   }
   async function panel() {
-    const r = await api('cctv', {});
+    const r = await api('cctv', {}), g = await api('gps-vis', {});
     if (!r.ok) return login(true);
-    ui(`<p class="adm-badge ${r.enabled ? 'on' : 'off'}">CCTV Publik: ${r.enabled ? 'AKTIF' : 'NONAKTIF (Akses Admin Tetap Aktif)'}</p><label class="adm-row">CCTV untuk pengguna biasa<input type="checkbox" class="adm-switch" id="admCctv" ${r.enabled ? 'checked' : ''}></label> <label class="adm-row">Tampilkan CCTV di akun saya<input type="checkbox" class="adm-switch" id="admMine" ${mine() ? 'checked' : ''}></label><button id="admGps">Persetujuan Akses GPS</button> <button id="admOdo">Reset odometer drift</button> <button id="admBio">Daftarkan sidik jari</button> <button id="admSim">Simulasi</button>`, {
+    ui(`<p class="adm-badge ${r.enabled ? 'on' : 'off'}">CCTV Publik: ${r.enabled ? 'AKTIF' : 'NONAKTIF (Akses Admin Tetap Aktif)'}</p><label class="adm-row">CCTV untuk pengguna biasa<input type="checkbox" class="adm-switch" id="admCctv" ${r.enabled ? 'checked' : ''}></label> <p class="adm-badge ${g.enabled ? 'on' : 'off'}">GPS kendaraan: ${g.enabled ? 'TERLIHAT ANGGOTA' : 'DISEMBUNYIKAN (Admin tetap aktif)'}</p><label class="adm-row">GPS kendaraan untuk anggota lain<input type="checkbox" class="adm-switch" id="admGpsVis" ${g.enabled ? 'checked' : ''}></label><label class="adm-row">Tampilkan CCTV di akun saya<input type="checkbox" class="adm-switch" id="admMine" ${mine() ? 'checked' : ''}></label><button id="admGps">Persetujuan Akses GPS</button> <button id="admOdo">Reset odometer drift</button> <button id="admBio">Daftarkan sidik jari</button> <button id="admSim">Simulasi</button>`, {
       admCctv: async () => { const x = await api('cctv', { enabled: !r.enabled }); if (x.ok) await panel(); else login(true); },
+      admGpsVis: async () => { await api('gps-vis', { enabled: !g.enabled }); await panel(); },
       admMine: async () => { localStorage.setItem('adm_cctv_off', mine() ? '1' : '0'); show(mine()); },
       admGps: gpsList,
       admBio: register,
@@ -106,8 +110,9 @@
     if (box) { box.remove(); box = null; }
     clearInterval(timer);
     const admin = !!user && String(user.email).toLowerCase() === 'tebbyiliansyah29@gmail.com';
-    const flags = () => fetch(base + '/api/app-flags').then((r) => r.json()).then((f) => show(f.canAccessCctv !== false)).catch(() => {});
+    const flags = () => fetch(base + '/api/app-flags').then((r) => r.json()).then((f) => { show(f.canAccessCctv !== false); hideGps(f.gpsVisible === false); }).catch(() => {});
     if (!admin) { window.stopSimulasi?.(); return void flags(); }
+    hideGps(false);
     const grant = () => api('access').then((a) => a.ok ? show(mine()) : flags()).catch(flags);   // admin tetap punya akses
     grant(); timer = setInterval(grant, 30 * 60000);
     box = document.createElement('dialog');
